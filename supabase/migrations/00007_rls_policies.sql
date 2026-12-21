@@ -34,7 +34,9 @@ AS $$
         'super_admin',
         'admin',
         'ops_manager',
+        'hub_manager',
         'quality_inspector',
+        'verification_reviewer',
         'finance_manager',
         'support_agent'
       )

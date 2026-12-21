@@ -11,9 +11,9 @@
 --   - Maker-checker approvals, idempotency keys, AI advisory logs, background jobs
 -- =============================================================================
 
--- Extended roles (additive enum values)
-ALTER TYPE public.plaz_role ADD VALUE IF NOT EXISTS 'hub_manager';
-ALTER TYPE public.plaz_role ADD VALUE IF NOT EXISTS 'verification_reviewer';
+-- Extended roles ('hub_manager', 'verification_reviewer') are now defined directly
+-- in 00001_extensions_and_enums.sql to prevent PostgreSQL 55P04 enum transaction errors
+-- during fresh single-run bootstrap execution.
 
 -- Extended lifecycles
 CREATE TYPE public.seller_lifecycle_status AS ENUM (

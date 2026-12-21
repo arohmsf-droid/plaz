@@ -28,3 +28,8 @@
 | Tampered payment or settlement amounts | Client never writes `payments` or `financial_ledger_entries`; only verified Edge Function webhooks |
 | Expired compliance docs staying live | Scheduled Edge Function marks expired items and revokes/flags badges; expiry timestamps indexed |
 | Dev preview accidentally left on in prod | Hard-gated by `process.env.NODE_ENV !== 'production'` |
+| User mutating notification content beyond `read_at` | `00014` `BEFORE UPDATE` trigger `trg_notifications_guard_update` restricts non-admins to `read_at` only |
+
+## Documented Future Prerequisites (Not Yet Implemented)
+1. **Phone-only SMS OTP signup:** Before enabling email-less phone OTP signup in Supabase Auth, drop `NOT NULL` on `public.users.email` and add `CHECK (email IS NOT NULL OR phone IS NOT NULL)`.
+2. **Financial ledger balanced debit/credit enforcement:** **Mandatory prerequisite before live payment settlements.** Add `journal_batch_id UUID` + deferred constraint trigger asserting `SUM(debits) = SUM(credits)` per journal batch, and emit offsetting pairs from `payments-webhook` and `refunds-process`.
