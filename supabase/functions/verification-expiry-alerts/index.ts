@@ -1,11 +1,26 @@
 // =============================================================================
 // Supabase Edge Function: verification-expiry-alerts
-// Scheduled job (cron) scanning expiring FSSAI docs, lab reports, and badges,
-// creating in-app notifications for sellers and admins.
+// Protected: requires CRON_SECRET or verified admin/inspector JWT.
 // =============================================================================
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.50.0';
+import { authorizeCronOrAdmin } from '../_shared/auth.ts';
 
-Deno.serve(async () => {
+Deno.serve(async (req) => {
+  if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
+
+  const auth = await authorizeCronOrAdmin(req, [
+    'super_admin',
+    'admin',
+    'quality_inspector',
+    'verification_reviewer',
+  ]);
+  if (!auth.authorized) {
+    return new Response(JSON.stringify({ error: 'Unauthorized: CRON_SECRET or reviewer role required.' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
   const adminClient = createClient(
     Deno.env.get('SUPABASE_URL') ?? '',
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',

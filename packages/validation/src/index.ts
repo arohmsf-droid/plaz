@@ -150,3 +150,29 @@ export const reviewSchema = z.object({
   comment: z.string().trim().max(1500).optional(),
 });
 export type ReviewInput = z.infer<typeof reviewSchema>;
+
+export const otpCodeSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4,6}$/, 'OTP must be 4 to 6 digits');
+
+export const custodyScanSchema = z.object({
+  trackingNumber: z.string().trim().min(4, 'Enter a valid tracking number').max(64),
+  stage: z.enum([
+    'pickup',
+    'origin_hub_received',
+    'sorted_dispatched',
+    'dest_hub_received',
+    'out_for_delivery',
+  ]),
+});
+export type CustodyScanInput = z.infer<typeof custodyScanSchema>;
+
+export const offerReservationSchema = z.object({
+  offerId: z.string().uuid(),
+  variantId: z.string().uuid(),
+  unitsRequested: z.number().int().positive(),
+  idempotencyKey: z.string().trim().min(8, 'Idempotency key must be at least 8 characters').max(128),
+  ttlMinutes: z.number().int().min(1).max(30).default(15),
+});
+export type OfferReservationInput = z.infer<typeof offerReservationSchema>;

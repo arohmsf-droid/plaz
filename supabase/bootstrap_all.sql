@@ -1,4 +1,4 @@
-﻿-- PLAZ Complete Database Bootstrap (Migrations 00001-00010 + Seed)
+﻿-- PLAZ Complete Database Bootstrap (Migrations 00001-00013 + Seed)
 -- Generated for single-run execution in Supabase Cloud SQL Editor.
 
 
@@ -1897,6 +1897,1295 @@ CREATE POLICY storage_product_images_owner_delete ON storage.objects
   );
 
 
+-- >>>>>>>>>>>>>>>>>>>> 00011_master_brief_extensions.sql <<<<<<<<<<<<<<<<<<<<
+
+-- =============================================================================
+-- PLAZ Migration 00011: Master Brief Extensions (Additive â€” Zero Data Loss)
+-- Adds:
+--   - Product-specific verification tags (Base, Gold, Organic) + append-only events
+--   - Seller agreements & lifecycle extensions
+--   - Dated seller offers, pack variants, base-unit capacity, reservations & schedules
+--   - Multi-seller order fulfilment groups, seller acceptance & reminder timeline
+--   - 5-10 min rapid recovery & automatic equivalent-seller replacement engine
+--   - Batch recalls & affected inventory/order tracking
+--   - PLAZ Knowledge & Guidance Centre (public vs confidential internal SOPs)
+--   - Maker-checker approvals, idempotency keys, AI advisory logs, background jobs
+-- =============================================================================
+
+-- Extended roles (additive enum values)
+ALTER TYPE public.plaz_role ADD VALUE IF NOT EXISTS 'hub_manager';
+ALTER TYPE public.plaz_role ADD VALUE IF NOT EXISTS 'verification_reviewer';
+
+-- Extended lifecycles
+CREATE TYPE public.seller_lifecycle_status AS ENUM (
+  'draft',
+  'submitted',
+  'under_review',
+  'more_info_required',
+  'approved',
+  'restricted',
+  'suspended',
+  'rejected',
+  'closed'
+);
+
+CREATE TYPE public.product_lifecycle_status AS ENUM (
+  'draft',
+  'submitted',
+  'under_review',
+  'published',
+  'paused',
+  'rejected',
+  'delisted',
+  'archived'
+);
+
+CREATE TYPE public.product_tag_tier AS ENUM (
+  'base',
+  'gold',
+  'organic'
+);
+
+CREATE TYPE public.offer_status AS ENUM (
+  'draft',
+  'scheduled',
+  'open',
+  'sold_out',
+  'closed_deadline',
+  'confirmed_for_prep',
+  'in_preparation',
+  'ready_for_handover',
+  'fulfilment_in_progress',
+  'completed',
+  'cancelled',
+  'suspended'
+);
+
+CREATE TYPE public.acceptance_status AS ENUM (
+  'pending',
+  'accepted',
+  'partially_accepted',
+  'rejected',
+  'overdue',
+  'recovery_in_progress',
+  'replacement_offered',
+  'replaced',
+  'cancelled_refunded'
+);
+
+CREATE TYPE public.pack_mode AS ENUM (
+  'standard_only',
+  'multi_predefined',
+  'custom_within_limits'
+);
+
+-- -----------------------------------------------------------------------------
+-- 1. Seller Lifecycle & Agreement Versioning (Â§3)
+-- -----------------------------------------------------------------------------
+ALTER TABLE public.sellers
+  ADD COLUMN IF NOT EXISTS lifecycle_status public.seller_lifecycle_status NOT NULL DEFAULT 'draft',
+  ADD COLUMN IF NOT EXISTS is_custom_pack_friendly BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS reliability_score NUMERIC(5, 2) NOT NULL DEFAULT 100 CHECK (reliability_score BETWEEN 0 AND 100),
+  ADD COLUMN IF NOT EXISTS avg_acceptance_minutes NUMERIC(6, 2),
+  ADD COLUMN IF NOT EXISTS operating_hours_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE TABLE public.seller_agreements (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seller_id UUID NOT NULL REFERENCES public.sellers(id) ON DELETE CASCADE,
+  agreement_type TEXT NOT NULL, -- 'seller_terms', 'commission_schedule', 'quality_policy'
+  policy_version TEXT NOT NULL,
+  accepted_by UUID NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+  accepted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  ip_address INET,
+  metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX idx_seller_agreements_seller ON public.seller_agreements(seller_id);
+
+-- -----------------------------------------------------------------------------
+-- 2. Product Lifecycle, Material Change Re-review & Pack Flexibility (Â§3, Â§9)
+-- -----------------------------------------------------------------------------
+ALTER TABLE public.products
+  ADD COLUMN IF NOT EXISTS lifecycle_status public.product_lifecycle_status NOT NULL DEFAULT 'draft',
+  ADD COLUMN IF NOT EXISTS ingredients TEXT,
+  ADD COLUMN IF NOT EXISTS allergens TEXT,
+  ADD COLUMN IF NOT EXISTS nutrition_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS storage_instructions TEXT,
+  ADD COLUMN IF NOT EXISTS base_unit TEXT NOT NULL DEFAULT 'kg', -- e.g. 'kg', 'litre', 'piece', 'box'
+  ADD COLUMN IF NOT EXISTS pack_mode public.pack_mode NOT NULL DEFAULT 'standard_only',
+  ADD COLUMN IF NOT EXISTS allow_custom_pack BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS custom_pack_min_qty NUMERIC(10, 3),
+  ADD COLUMN IF NOT EXISTS custom_pack_max_qty NUMERIC(10, 3),
+  ADD COLUMN IF NOT EXISTS custom_pack_step NUMERIC(10, 3),
+  ADD COLUMN IF NOT EXISTS requires_rereview BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS material_change_note TEXT;
+
+-- -----------------------------------------------------------------------------
+-- 3. Product-Specific Verification Tags: Base, Gold, Organic (Â§4)
+--    NOT seller-wide badges. Append-only tag event audit trail.
+-- -----------------------------------------------------------------------------
+CREATE TABLE public.product_tag_definitions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tag_tier public.product_tag_tier NOT NULL UNIQUE,
+  display_name TEXT NOT NULL,
+  scope_explanation TEXT NOT NULL,
+  criteria_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  requires_independent_evidence BOOLEAN NOT NULL DEFAULT TRUE,
+  does_not_imply_govt_endorsement BOOLEAN NOT NULL DEFAULT TRUE,
+  validity_days INTEGER NOT NULL DEFAULT 180 CHECK (validity_days > 0),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE public.product_tag_applications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  seller_id UUID NOT NULL REFERENCES public.sellers(id) ON DELETE CASCADE,
+  requested_tag public.product_tag_tier NOT NULL,
+  evidence_doc_ids UUID[] NOT NULL DEFAULT '{}',
+  lab_report_ids UUID[] NOT NULL DEFAULT '{}',
+  inspection_ids UUID[] NOT NULL DEFAULT '{}',
+  applicant_notes TEXT,
+  status public.verification_status NOT NULL DEFAULT 'pending',
+  reviewer_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
+  reviewer_notes TEXT,
+  decided_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_product_tag_apps_product ON public.product_tag_applications(product_id);
+CREATE INDEX idx_product_tag_apps_status ON public.product_tag_applications(status);
+
+-- Active tags per product (tag removal deletes/deactivates ONLY tag, NOT product listing!)
+CREATE TABLE public.product_active_tags (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  tag_tier public.product_tag_tier NOT NULL,
+  application_id UUID REFERENCES public.product_tag_applications(id) ON DELETE SET NULL,
+  evidence_ref_summary TEXT NOT NULL,
+  assigned_by UUID NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+  assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  UNIQUE (product_id, tag_tier)
+);
+
+CREATE INDEX idx_product_active_tags_product ON public.product_active_tags(product_id) WHERE is_active = TRUE;
+CREATE INDEX idx_product_active_tags_tier ON public.product_active_tags(tag_tier) WHERE is_active = TRUE;
+
+-- Immutable append-only product tag decision & removal log
+CREATE TABLE public.product_tag_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  tag_tier public.product_tag_tier NOT NULL,
+  event_type TEXT NOT NULL CHECK (event_type IN ('applied', 'approved', 'rejected', 'more_info_requested', 'suspended', 'revoked', 'removed', 'expired')),
+  actor_user_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
+  reason TEXT NOT NULL,
+  evidence_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_product_tag_events_product ON public.product_tag_events(product_id, created_at DESC);
+
+-- -----------------------------------------------------------------------------
+-- 4. Core Pre-Order & Dated Daily Capacity Marketplace (Â§6)
+-- -----------------------------------------------------------------------------
+CREATE TABLE public.offer_recurring_schedules (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seller_id UUID NOT NULL REFERENCES public.sellers(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  days_of_week SMALLINT[] NOT NULL DEFAULT '{1,2,3,4,5,6,7}', -- 1=Mon..7=Sun
+  default_capacity_base NUMERIC(12, 3) NOT NULL CHECK (default_capacity_base > 0),
+  base_unit TEXT NOT NULL DEFAULT 'kg',
+  order_open_offset_hours INTEGER NOT NULL DEFAULT 48,
+  order_deadline_time TIME NOT NULL DEFAULT '20:00',
+  seller_acceptance_window_minutes INTEGER NOT NULL DEFAULT 30 CHECK (seller_acceptance_window_minutes > 0),
+  timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE public.seller_product_offers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  seller_id UUID NOT NULL REFERENCES public.sellers(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  schedule_id UUID REFERENCES public.offer_recurring_schedules(id) ON DELETE SET NULL,
+  fulfilment_date DATE NOT NULL,
+  production_window TEXT,
+  timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+  order_opens_at TIMESTAMPTZ NOT NULL,
+  customer_order_deadline TIMESTAMPTZ NOT NULL,
+  seller_acceptance_deadline TIMESTAMPTZ NOT NULL,
+  base_unit TEXT NOT NULL DEFAULT 'kg',
+  total_capacity_base NUMERIC(12, 3) NOT NULL CHECK (total_capacity_base >= 0),
+  reserved_capacity_base NUMERIC(12, 3) NOT NULL DEFAULT 0 CHECK (reserved_capacity_base >= 0),
+  confirmed_capacity_base NUMERIC(12, 3) NOT NULL DEFAULT 0 CHECK (confirmed_capacity_base >= 0),
+  cancelled_capacity_base NUMERIC(12, 3) NOT NULL DEFAULT 0 CHECK (cancelled_capacity_base >= 0),
+  pack_mode public.pack_mode NOT NULL DEFAULT 'standard_only',
+  handover_method TEXT NOT NULL DEFAULT 'seller_to_hub' CHECK (handover_method IN ('seller_to_hub', 'hub_pickup', 'direct_delivery')),
+  origin_hub_id UUID REFERENCES public.collection_hubs(id) ON DELETE SET NULL,
+  service_postal_codes TEXT[] NOT NULL DEFAULT '{}',
+  lead_time_hours INTEGER NOT NULL DEFAULT 12 CHECK (lead_time_hours >= 0),
+  cancellation_policy TEXT,
+  customer_notes TEXT,
+  status public.offer_status NOT NULL DEFAULT 'draft',
+  continuation_prompt_status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (continuation_prompt_status IN ('pending', 'continued', 'edited', 'stopped')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (customer_order_deadline > order_opens_at),
+  CHECK (seller_acceptance_deadline >= customer_order_deadline),
+  CHECK (reserved_capacity_base + confirmed_capacity_base <= total_capacity_base)
+);
+
+CREATE INDEX idx_offers_seller_date ON public.seller_product_offers(seller_id, fulfilment_date);
+CREATE INDEX idx_offers_product_status ON public.seller_product_offers(product_id, status, fulfilment_date);
+CREATE INDEX idx_offers_deadline ON public.seller_product_offers(customer_order_deadline);
+
+CREATE TABLE public.offer_pack_variants (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  offer_id UUID NOT NULL REFERENCES public.seller_product_offers(id) ON DELETE CASCADE,
+  label TEXT NOT NULL, -- e.g. '250g pack', '500g pack', '1kg pack'
+  pack_size_base NUMERIC(10, 3) NOT NULL CHECK (pack_size_base > 0), -- converts to offer base_unit (e.g. 0.25)
+  price_inr NUMERIC(12, 2) NOT NULL CHECK (price_inr >= 0),
+  min_order_qty INTEGER NOT NULL DEFAULT 1 CHECK (min_order_qty > 0),
+  max_order_qty INTEGER NOT NULL DEFAULT 50 CHECK (max_order_qty >= min_order_qty),
+  is_custom_pack BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_offer_variants_offer ON public.offer_pack_variants(offer_id);
+
+CREATE TABLE public.offer_capacity_reservations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  offer_id UUID NOT NULL REFERENCES public.seller_product_offers(id) ON DELETE CASCADE,
+  variant_id UUID REFERENCES public.offer_pack_variants(id) ON DELETE SET NULL,
+  order_id UUID REFERENCES public.orders(id) ON DELETE SET NULL,
+  customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  units_requested INTEGER NOT NULL CHECK (units_requested > 0),
+  capacity_base_reserved NUMERIC(12, 3) NOT NULL CHECK (capacity_base_reserved > 0),
+  purpose TEXT NOT NULL DEFAULT 'checkout' CHECK (purpose IN ('checkout', 'replacement_provisional')),
+  status TEXT NOT NULL DEFAULT 'reserved'
+    CHECK (status IN ('reserved', 'confirmed', 'released', 'expired', 'exception_oversold')),
+  expires_at TIMESTAMPTZ NOT NULL,
+  released_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_reservations_offer_status ON public.offer_capacity_reservations(offer_id, status);
+CREATE INDEX idx_reservations_expires ON public.offer_capacity_reservations(expires_at) WHERE status = 'reserved';
+
+CREATE TABLE public.offer_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  offer_id UUID NOT NULL REFERENCES public.seller_product_offers(id) ON DELETE CASCADE,
+  actor_user_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
+  event_type TEXT NOT NULL,
+  reason TEXT,
+  before_json JSONB,
+  after_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_offer_events_offer ON public.offer_events(offer_id, created_at DESC);
+
+-- -----------------------------------------------------------------------------
+-- 5. Fulfilment Groups, Customer Replacement Consent, Acceptance & Recovery (Â§7, Â§8)
+-- -----------------------------------------------------------------------------
+ALTER TABLE public.orders
+  ADD COLUMN IF NOT EXISTS allow_equivalent_replacement BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS replacement_consent_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS commission_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE TABLE public.order_fulfilment_groups (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+  seller_id UUID NOT NULL REFERENCES public.sellers(id) ON DELETE RESTRICT,
+  original_seller_id UUID NOT NULL REFERENCES public.sellers(id) ON DELETE RESTRICT,
+  offer_id UUID REFERENCES public.seller_product_offers(id) ON DELETE SET NULL,
+  fulfilment_date DATE,
+  customer_order_deadline TIMESTAMPTZ,
+  seller_acceptance_deadline TIMESTAMPTZ,
+  acceptance_status public.acceptance_status NOT NULL DEFAULT 'pending',
+  allow_auto_replacement BOOLEAN NOT NULL DEFAULT FALSE,
+  required_tag_tier public.product_tag_tier,
+  requires_organic_evidence BOOLEAN NOT NULL DEFAULT FALSE,
+  accepted_at TIMESTAMPTZ,
+  rejected_reason TEXT,
+  recovery_started_at TIMESTAMPTZ,
+  recovery_resolved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_fulfilment_groups_order ON public.order_fulfilment_groups(order_id);
+CREATE INDEX idx_fulfilment_groups_status ON public.order_fulfilment_groups(acceptance_status, seller_acceptance_deadline);
+
+CREATE TABLE public.seller_acceptance_reminders (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  group_id UUID NOT NULL REFERENCES public.order_fulfilment_groups(id) ON DELETE CASCADE,
+  seller_id UUID NOT NULL REFERENCES public.sellers(id) ON DELETE CASCADE,
+  channel TEXT NOT NULL CHECK (channel IN ('in_app', 'push', 'sms', 'whatsapp', 'email')),
+  reminder_stage TEXT NOT NULL, -- 'initial', 't_minus_15m', 't_minus_5m', 'overdue_escalation'
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  delivered_at TIMESTAMPTZ,
+  acknowledged_at TIMESTAMPTZ,
+  response TEXT
+);
+
+CREATE INDEX idx_acceptance_reminders_group ON public.seller_acceptance_reminders(group_id);
+
+CREATE TABLE public.replacement_offers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  group_id UUID NOT NULL REFERENCES public.order_fulfilment_groups(id) ON DELETE CASCADE,
+  candidate_seller_id UUID NOT NULL REFERENCES public.sellers(id) ON DELETE RESTRICT,
+  candidate_offer_id UUID NOT NULL REFERENCES public.seller_product_offers(id) ON DELETE RESTRICT,
+  provisional_reservation_id UUID REFERENCES public.offer_capacity_reservations(id) ON DELETE SET NULL,
+  rank_score NUMERIC(8, 3) NOT NULL DEFAULT 0,
+  match_reasons_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_strictly_equivalent BOOLEAN NOT NULL DEFAULT FALSE,
+  requires_customer_approval BOOLEAN NOT NULL DEFAULT FALSE,
+  max_customer_price_inr NUMERIC(12, 2) NOT NULL,
+  offered_price_inr NUMERIC(12, 2) NOT NULL,
+  offered_pack_label TEXT NOT NULL,
+  offered_fulfilment_date DATE NOT NULL,
+  response_expires_at TIMESTAMPTZ NOT NULL,
+  status TEXT NOT NULL DEFAULT 'sent'
+    CHECK (status IN ('sent', 'accepted_allocated', 'accepted_lost_race', 'rejected', 'expired', 'awaiting_customer_approval')),
+  responded_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_replacement_offers_group ON public.replacement_offers(group_id, status);
+
+-- -----------------------------------------------------------------------------
+-- 6. Batch Recalls & Quarantine (Â§5)
+-- -----------------------------------------------------------------------------
+CREATE TABLE public.product_recalls (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  recall_code TEXT NOT NULL UNIQUE,
+  product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
+  batch_id UUID REFERENCES public.product_batches(id) ON DELETE RESTRICT,
+  seller_id UUID NOT NULL REFERENCES public.sellers(id) ON DELETE RESTRICT,
+  severity TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical_safety')),
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'quarantined', 'notifying_customers', 'resolving', 'closed')),
+  initiated_by UUID NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+  closed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE public.recall_affected_items (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  recall_id UUID NOT NULL REFERENCES public.product_recalls(id) ON DELETE CASCADE,
+  order_id UUID REFERENCES public.orders(id) ON DELETE SET NULL,
+  hub_inventory_id UUID REFERENCES public.hub_inventory(id) ON DELETE SET NULL,
+  customer_notified_at TIMESTAMPTZ,
+  resolution_type TEXT CHECK (resolution_type IN ('refund', 'replacement', 'destroyed_stock', 'cleared')),
+  resolution_notes TEXT,
+  resolved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- -----------------------------------------------------------------------------
+-- 7. PLAZ Knowledge & Guidance Centre (Â§13)
+-- -----------------------------------------------------------------------------
+CREATE TABLE public.knowledge_articles (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  slug TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  summary TEXT,
+  body_markdown TEXT NOT NULL,
+  content_type TEXT NOT NULL DEFAULT 'article' CHECK (content_type IN ('article', 'faq', 'video', 'pdf', 'checklist', 'sop')),
+  audience_roles public.plaz_role[] NOT NULL DEFAULT '{customer}',
+  is_confidential_internal BOOLEAN NOT NULL DEFAULT FALSE,
+  category_slug TEXT,
+  language TEXT NOT NULL DEFAULT 'en',
+  version INTEGER NOT NULL DEFAULT 1,
+  requires_acknowledgement BOOLEAN NOT NULL DEFAULT FALSE,
+  owner_user_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
+  approved_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'under_review', 'published', 'archived')),
+  effective_from TIMESTAMPTZ,
+  review_due_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE public.knowledge_acknowledgements (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  article_id UUID NOT NULL REFERENCES public.knowledge_articles(id) ON DELETE CASCADE,
+  article_version INTEGER NOT NULL,
+  user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  acknowledged_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (article_id, article_version, user_id)
+);
+
+-- -----------------------------------------------------------------------------
+-- 8. Reliability, Maker-Checker, AI Advisory Logs & Background Jobs (Â§14, Â§15, Â§20)
+-- -----------------------------------------------------------------------------
+CREATE TABLE public.idempotency_keys (
+  key TEXT PRIMARY KEY,
+  scope TEXT NOT NULL,
+  actor_user_id UUID REFERENCES public.users(id) ON DELETE SET NULL,
+  response_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE public.maker_checker_approvals (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  action_type TEXT NOT NULL, -- 'settlement_payout', 'large_refund', 'tag_revoke', 'capacity_override'
+  entity_table TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  payload_json JSONB NOT NULL,
+  requested_by UUID NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+  approved_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled')),
+  reason TEXT,
+  decided_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (approved_by IS NULL OR approved_by <> requested_by)
+);
+
+CREATE TABLE public.ai_decision_logs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  task_type TEXT NOT NULL, -- 'doc_extraction', 'claim_flag', 'support_summary', 'kgc_answer'
+  entity_table TEXT,
+  entity_id TEXT,
+  model_name TEXT,
+  output_json JSONB NOT NULL,
+  source_refs JSONB NOT NULL DEFAULT '[]'::jsonb,
+  human_override_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+  human_override_decision TEXT,
+  human_override_reason TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE public.background_jobs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  job_type TEXT NOT NULL,
+  payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'dead_letter')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL DEFAULT 3,
+  last_error TEXT,
+  scheduled_for TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+
+-- >>>>>>>>>>>>>>>>>>>> 00012_master_brief_rls_and_seed.sql <<<<<<<<<<<<<<<<<<<<
+
+-- =============================================================================
+-- PLAZ Migration 00012: RLS, Atomic Capacity Reservation RPC & Brief Seeds
+-- =============================================================================
+
+-- Enable RLS on all new tables
+ALTER TABLE public.seller_agreements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_tag_definitions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_tag_applications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_active_tags ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_tag_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.offer_recurring_schedules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.seller_product_offers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.offer_pack_variants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.offer_capacity_reservations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.offer_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.order_fulfilment_groups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.seller_acceptance_reminders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.replacement_offers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_recalls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.recall_affected_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.knowledge_articles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.knowledge_acknowledgements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.idempotency_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.maker_checker_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ai_decision_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.background_jobs ENABLE ROW LEVEL SECURITY;
+
+-- Immutable tag event log
+CREATE TRIGGER trg_product_tag_events_immutable
+  BEFORE UPDATE OR DELETE ON public.product_tag_events
+  FOR EACH ROW
+  EXECUTE FUNCTION public.prevent_immutable_mutation();
+
+-- RLS Policies
+CREATE POLICY seller_agreements_own_or_admin ON public.seller_agreements
+  FOR SELECT USING (seller_id = public.current_seller_id() OR public.is_admin());
+CREATE POLICY seller_agreements_insert ON public.seller_agreements
+  FOR INSERT WITH CHECK (seller_id = public.current_seller_id() OR public.is_admin());
+
+CREATE POLICY tag_defs_read ON public.product_tag_definitions
+  FOR SELECT USING (is_active = TRUE OR public.is_admin());
+CREATE POLICY tag_defs_admin ON public.product_tag_definitions
+  FOR ALL USING (public.has_role('super_admin') OR public.has_role('admin'))
+  WITH CHECK (public.has_role('super_admin') OR public.has_role('admin'));
+
+CREATE POLICY tag_apps_own_or_reviewer ON public.product_tag_applications
+  FOR SELECT USING (seller_id = public.current_seller_id() OR public.is_admin());
+CREATE POLICY tag_apps_seller_insert ON public.product_tag_applications
+  FOR INSERT WITH CHECK (seller_id = public.current_seller_id() OR public.is_admin());
+CREATE POLICY tag_apps_reviewer_update ON public.product_tag_applications
+  FOR UPDATE USING (
+    public.has_role('super_admin') OR public.has_role('admin')
+    OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer')
+  );
+
+CREATE POLICY active_tags_public_read ON public.product_active_tags
+  FOR SELECT USING (is_active = TRUE OR public.is_admin());
+CREATE POLICY active_tags_reviewer_write ON public.product_active_tags
+  FOR ALL USING (
+    public.has_role('super_admin') OR public.has_role('admin')
+    OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer')
+  );
+
+CREATE POLICY tag_events_read ON public.product_tag_events
+  FOR SELECT USING (public.is_admin() OR EXISTS (
+    SELECT 1 FROM public.products p WHERE p.id = product_id AND p.seller_id = public.current_seller_id()
+  ));
+
+CREATE POLICY recurring_schedules_own_or_admin ON public.offer_recurring_schedules
+  FOR ALL USING (seller_id = public.current_seller_id() OR public.is_admin())
+  WITH CHECK (seller_id = public.current_seller_id() OR public.is_admin());
+
+CREATE POLICY offers_public_read_open ON public.seller_product_offers
+  FOR SELECT USING (
+    status IN ('open', 'sold_out', 'scheduled')
+    OR seller_id = public.current_seller_id()
+    OR public.is_admin()
+  );
+CREATE POLICY offers_seller_write ON public.seller_product_offers
+  FOR ALL USING (seller_id = public.current_seller_id() OR public.is_admin())
+  WITH CHECK (seller_id = public.current_seller_id() OR public.is_admin());
+
+CREATE POLICY offer_variants_read ON public.offer_pack_variants
+  FOR SELECT USING (TRUE);
+CREATE POLICY offer_variants_manage ON public.offer_pack_variants
+  FOR ALL USING (EXISTS (
+    SELECT 1 FROM public.seller_product_offers o
+    WHERE o.id = offer_id AND (o.seller_id = public.current_seller_id() OR public.is_admin())
+  ));
+
+CREATE POLICY reservations_read ON public.offer_capacity_reservations
+  FOR SELECT USING (
+    customer_id = public.current_customer_id()
+    OR public.is_admin()
+    OR EXISTS (SELECT 1 FROM public.seller_product_offers o WHERE o.id = offer_id AND o.seller_id = public.current_seller_id())
+  );
+
+CREATE POLICY offer_events_read ON public.offer_events
+  FOR SELECT USING (
+    public.is_admin()
+    OR EXISTS (SELECT 1 FROM public.seller_product_offers o WHERE o.id = offer_id AND o.seller_id = public.current_seller_id())
+  );
+
+CREATE POLICY fulfilment_groups_read ON public.order_fulfilment_groups
+  FOR SELECT USING (
+    seller_id = public.current_seller_id()
+    OR original_seller_id = public.current_seller_id()
+    OR public.customer_owns_order(order_id)
+    OR public.is_admin()
+  );
+CREATE POLICY fulfilment_groups_admin_write ON public.order_fulfilment_groups
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+CREATE POLICY reminders_read ON public.seller_acceptance_reminders
+  FOR SELECT USING (seller_id = public.current_seller_id() OR public.is_admin());
+
+CREATE POLICY replacement_offers_read ON public.replacement_offers
+  FOR SELECT USING (candidate_seller_id = public.current_seller_id() OR public.is_admin());
+
+CREATE POLICY recalls_admin_or_seller_read ON public.product_recalls
+  FOR SELECT USING (seller_id = public.current_seller_id() OR public.is_admin());
+CREATE POLICY recalls_admin_write ON public.product_recalls
+  FOR ALL USING (public.has_role('super_admin') OR public.has_role('admin') OR public.has_role('quality_inspector'));
+
+CREATE POLICY recall_items_admin ON public.recall_affected_items
+  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+
+-- Knowledge & Guidance Centre: separate public articles from confidential internal SOPs!
+CREATE POLICY knowledge_read ON public.knowledge_articles
+  FOR SELECT USING (
+    public.is_admin()
+    OR (status = 'published' AND is_confidential_internal = FALSE)
+  );
+CREATE POLICY knowledge_admin_write ON public.knowledge_articles
+  FOR ALL USING (public.has_role('super_admin') OR public.has_role('admin'))
+  WITH CHECK (public.has_role('super_admin') OR public.has_role('admin'));
+
+CREATE POLICY knowledge_ack_own ON public.knowledge_acknowledgements
+  FOR ALL USING (user_id = auth.uid() OR public.is_admin())
+  WITH CHECK (user_id = auth.uid() OR public.is_admin());
+
+CREATE POLICY idempotency_admin_only ON public.idempotency_keys
+  FOR ALL USING (public.is_admin());
+CREATE POLICY maker_checker_admin_only ON public.maker_checker_approvals
+  FOR ALL USING (public.is_admin());
+CREATE POLICY ai_logs_admin_only ON public.ai_decision_logs
+  FOR ALL USING (public.is_admin());
+CREATE POLICY background_jobs_admin_only ON public.background_jobs
+  FOR ALL USING (public.is_admin());
+
+-- -----------------------------------------------------------------------------
+-- Atomic Capacity Reservation RPC (Prevents concurrent overselling â€” Â§6, Â§20)
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.reserve_offer_capacity(
+  p_offer_id UUID,
+  p_variant_id UUID,
+  p_units INTEGER,
+  p_idempotency_key TEXT,
+  p_ttl_minutes INTEGER DEFAULT 15
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_existing public.offer_capacity_reservations%ROWTYPE;
+  v_offer public.seller_product_offers%ROWTYPE;
+  v_variant public.offer_pack_variants%ROWTYPE;
+  v_needed_base NUMERIC(12, 3);
+  v_remaining NUMERIC(12, 3);
+  v_res_id UUID;
+BEGIN
+  IF p_units <= 0 THEN
+    RAISE EXCEPTION 'Units requested must be greater than zero.';
+  END IF;
+
+  -- Idempotency check
+  SELECT * INTO v_existing FROM public.offer_capacity_reservations WHERE idempotency_key = p_idempotency_key;
+  IF FOUND THEN
+    RETURN jsonb_build_object('idempotent', TRUE, 'reservation_id', v_existing.id, 'status', v_existing.status);
+  END IF;
+
+  -- Lock the offer row strictly to serialize concurrent checkouts
+  SELECT * INTO v_offer FROM public.seller_product_offers WHERE id = p_offer_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Offer not found.';
+  END IF;
+
+  IF v_offer.status <> 'open' THEN
+    RAISE EXCEPTION 'Offer is not open for pre-orders (status: %).', v_offer.status;
+  END IF;
+
+  IF NOW() >= v_offer.customer_order_deadline THEN
+    UPDATE public.seller_product_offers SET status = 'closed_deadline' WHERE id = p_offer_id;
+    RAISE EXCEPTION 'Customer order deadline has passed for this offer.';
+  END IF;
+
+  SELECT * INTO v_variant FROM public.offer_pack_variants WHERE id = p_variant_id AND offer_id = p_offer_id AND is_active = TRUE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Pack variant not found or inactive for this offer.';
+  END IF;
+
+  IF p_units < v_variant.min_order_qty OR p_units > v_variant.max_order_qty THEN
+    RAISE EXCEPTION 'Quantity must be between % and %.', v_variant.min_order_qty, v_variant.max_order_qty;
+  END IF;
+
+  v_needed_base := v_variant.pack_size_base * p_units;
+  v_remaining := v_offer.total_capacity_base - v_offer.reserved_capacity_base - v_offer.confirmed_capacity_base;
+
+  IF v_needed_base > v_remaining THEN
+    IF v_remaining <= 0 THEN
+      UPDATE public.seller_product_offers SET status = 'sold_out' WHERE id = p_offer_id;
+    END IF;
+    RAISE EXCEPTION 'Insufficient capacity. Remaining: % %, requested: % %.',
+      v_remaining, v_offer.base_unit, v_needed_base, v_offer.base_unit;
+  END IF;
+
+  UPDATE public.seller_product_offers
+     SET reserved_capacity_base = reserved_capacity_base + v_needed_base,
+         status = CASE WHEN (reserved_capacity_base + v_needed_base + confirmed_capacity_base) >= total_capacity_base THEN 'sold_out' ELSE status END
+   WHERE id = p_offer_id;
+
+  INSERT INTO public.offer_capacity_reservations (
+    offer_id, variant_id, customer_id, idempotency_key, units_requested,
+    capacity_base_reserved, status, expires_at
+  )
+  VALUES (
+    p_offer_id, p_variant_id, public.current_customer_id(), p_idempotency_key, p_units,
+    v_needed_base, 'reserved', NOW() + make_interval(mins => p_ttl_minutes)
+  )
+  RETURNING id INTO v_res_id;
+
+  RETURN jsonb_build_object(
+    'idempotent', FALSE,
+    'reservation_id', v_res_id,
+    'reserved_base', v_needed_base,
+    'base_unit', v_offer.base_unit
+  );
+END;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- Working Baseline Reference Seeds (Â§4, Â§11)
+-- -----------------------------------------------------------------------------
+INSERT INTO public.product_tag_definitions (
+  tag_tier, display_name, scope_explanation, requires_independent_evidence, validity_days
+)
+VALUES
+  (
+    'base',
+    'Base',
+    'Product meets PLAZ baseline listing, seller verification, and applicable regulatory/labelling checks. Not a government endorsement.',
+    TRUE, 365
+  ),
+  (
+    'gold',
+    'Gold',
+    'Product has enhanced verified inspection, hygiene/process documentation, and supporting quality/lab evidence beyond baseline. Not a government endorsement.',
+    TRUE, 180
+  ),
+  (
+    'organic',
+    'Organic',
+    'Separate substantiated claim backed by valid applicable organic certification or legally acceptable evidence. Not automatically a higher score than Gold.',
+    TRUE, 180
+  )
+ON CONFLICT (tag_tier) DO NOTHING;
+
+-- Indicative launch commission baselines live in supabase/seed/seed.sql
+-- so they run after product_categories are populated on fresh databases.
+
+-- Commercial baseline settings (Â§7, Â§11)
+INSERT INTO public.system_settings (key, value_json, description, is_public)
+VALUES
+  ('commercial.seller_registration_fee_inr', '0'::jsonb, 'Working baseline: zero seller registration fee.', TRUE),
+  ('commercial.seller_monthly_fee_inr', '0'::jsonb, 'Working baseline: zero mandatory seller monthly fee.', TRUE),
+  ('commercial.customer_platform_fee_inr', '0'::jsonb, 'Working baseline: zero customer platform fee initially.', TRUE),
+  ('commercial.delivery_charge_commissionable', 'false'::jsonb, 'Delivery charges are not commissionable unless separately approved.', FALSE),
+  ('recovery.target_window_minutes', '10'::jsonb, 'Target window (5-10 min) to resolve or escalate seller acceptance failure.', FALSE),
+  ('recovery.parallel_offer_window_minutes', '3'::jsonb, 'Short response window for parallel replacement seller requests.', FALSE)
+ON CONFLICT (key) DO NOTHING;
+
+-- Baseline public Knowledge & Guidance Centre articles (Â§13)
+INSERT INTO public.knowledge_articles (slug, title, summary, body_markdown, content_type, audience_roles, is_confidential_internal, status, effective_from)
+VALUES
+  (
+    'understanding-base-gold-organic-tags',
+    'Understanding Base, Gold & Organic Product Tags',
+    'Product-specific verification tags explained clearly â€” no implied government endorsement.',
+    'Base, Gold, and Organic are **product-specific tags**, never seller-wide badges. Organic is a separately substantiated claim backed by valid organic certification or legally acceptable evidence â€” it is not automatically a higher quality score than Gold.',
+    'article',
+    ARRAY['customer', 'seller']::public.plaz_role[],
+    FALSE,
+    'published',
+    NOW()
+  ),
+  (
+    'how-dated-pre-orders-and-replacement-work',
+    'How Dated Pre-Orders & Equivalent Replacement Work',
+    'Order-by deadlines vs delivery dates, capacity reservations, and explicit checkout consent.',
+    'Each fulfilment date is a separate offer with its own deadline and capacity. At checkout, you may explicitly opt in to equivalent-seller replacement. PLAZ never silently downgrades a product tag or changes price, pack size, or fulfilment date without your approval.',
+    'faq',
+    ARRAY['customer']::public.plaz_role[],
+    FALSE,
+    'published',
+    NOW()
+  ),
+  (
+    'sop-rapid-recovery-5-10-min',
+    'SOP: 5â€“10 Minute Acceptance Recovery Protocol',
+    'Internal operations playbook for overdue or rejected fulfilment groups.',
+    '0â€“1 min: Alert Admin Ops. 1â€“3 min: Rank strictly equivalent candidate sellers. 3â€“5 min: Parallel replacement offers. 5â€“7 min: Validate acceptance & atomic capacity. 7â€“10 min: Notify customer or escalate for refund/proposal.',
+    'sop',
+    ARRAY['super_admin', 'admin', 'ops_manager']::public.plaz_role[],
+    TRUE,
+    'published',
+    NOW()
+  )
+ON CONFLICT (slug) DO NOTHING;
+
+
+-- >>>>>>>>>>>>>>>>>>>> 00013_final_security_fixes.sql <<<<<<<<<<<<<<<<<<<<
+
+-- =============================================================================
+-- PLAZ Migration 00013: Final Security & Concurrency Hardening (Additive)
+-- Fixes:
+--   1. reserve_offer_capacity: auth check, customer check, TTL bounds (1..30m),
+--      idempotency isolation (no cross-user leak), reject expired retries.
+--   2. release_expired_offer_reservations() with FOR UPDATE SKIP LOCKED
+--      (prevents double decrementing reservations).
+--   3. confirm_offer_reservation() (service-role / admin only, rejects expired).
+--   4. Column-level guards on sellers, products, and seller_product_offers
+--      (blocks seller tampering with lifecycle_status, reliability_score,
+--       reserved_capacity_base, confirmed_capacity_base, cancelled_capacity_base).
+--   5. Restrict offer_variants_read (no public leak of draft/cancelled/suspended).
+--   6. Missing updated_at & audit triggers on 00011 tables.
+--   7. Explicit REVOKE/GRANT EXECUTE across all public functions.
+-- Safe & repeatable (CREATE OR REPLACE / DROP IF EXISTS â€” zero data loss).
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- 1. Hardened reserve_offer_capacity (Auth, Ownership, TTL, Idempotency)
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.reserve_offer_capacity(
+  p_offer_id UUID,
+  p_variant_id UUID,
+  p_units INTEGER,
+  p_idempotency_key TEXT,
+  p_ttl_minutes INTEGER DEFAULT 15
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_customer_id UUID;
+  v_clean_key TEXT;
+  v_existing public.offer_capacity_reservations%ROWTYPE;
+  v_offer public.seller_product_offers%ROWTYPE;
+  v_variant public.offer_pack_variants%ROWTYPE;
+  v_needed_base NUMERIC(12, 3);
+  v_remaining NUMERIC(12, 3);
+  v_res_id UUID;
+BEGIN
+  -- Require authenticated caller with a valid customer profile
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Authentication required to reserve offer capacity.';
+  END IF;
+
+  v_customer_id := public.current_customer_id();
+  IF v_customer_id IS NULL THEN
+    RAISE EXCEPTION 'Valid customer profile required to reserve offer capacity.';
+  END IF;
+
+  v_clean_key := trim(COALESCE(p_idempotency_key, ''));
+  IF length(v_clean_key) < 8 THEN
+    RAISE EXCEPTION 'Idempotency key must be at least 8 characters.';
+  END IF;
+
+  IF p_units IS NULL OR p_units <= 0 THEN
+    RAISE EXCEPTION 'Units requested must be greater than zero.';
+  END IF;
+
+  IF p_ttl_minutes IS NULL OR p_ttl_minutes < 1 OR p_ttl_minutes > 30 THEN
+    RAISE EXCEPTION 'Reservation TTL must be between 1 and 30 minutes.';
+  END IF;
+
+  -- Scoped idempotency lookup (never leak another customer's reservation)
+  SELECT * INTO v_existing
+    FROM public.offer_capacity_reservations
+   WHERE idempotency_key = v_clean_key;
+
+  IF FOUND THEN
+    IF v_existing.customer_id IS DISTINCT FROM v_customer_id THEN
+      RAISE EXCEPTION 'Idempotency key conflict.';
+    END IF;
+    IF v_existing.status IN ('expired', 'released') OR (v_existing.status = 'reserved' AND v_existing.expires_at <= NOW()) THEN
+      RAISE EXCEPTION 'Reservation has expired or been released; please start a new checkout.';
+    END IF;
+    RETURN jsonb_build_object(
+      'idempotent', TRUE,
+      'reservation_id', v_existing.id,
+      'status', v_existing.status,
+      'expires_at', v_existing.expires_at
+    );
+  END IF;
+
+  -- Serialize concurrent checkouts on the same dated offer row
+  SELECT * INTO v_offer
+    FROM public.seller_product_offers
+   WHERE id = p_offer_id
+     FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Offer not found.';
+  END IF;
+
+  IF v_offer.status <> 'open' THEN
+    RAISE EXCEPTION 'Offer is not open for pre-orders (status: %).', v_offer.status;
+  END IF;
+
+  IF NOW() >= v_offer.customer_order_deadline THEN
+    UPDATE public.seller_product_offers SET status = 'closed_deadline' WHERE id = p_offer_id;
+    RAISE EXCEPTION 'Customer order deadline has passed for this offer.';
+  END IF;
+
+  SELECT * INTO v_variant
+    FROM public.offer_pack_variants
+   WHERE id = p_variant_id
+     AND offer_id = p_offer_id
+     AND is_active = TRUE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Pack variant not found or inactive for this offer.';
+  END IF;
+
+  IF p_units < v_variant.min_order_qty OR p_units > v_variant.max_order_qty THEN
+    RAISE EXCEPTION 'Quantity must be between % and %.', v_variant.min_order_qty, v_variant.max_order_qty;
+  END IF;
+
+  v_needed_base := round(v_variant.pack_size_base * p_units, 3);
+  v_remaining := v_offer.total_capacity_base - v_offer.reserved_capacity_base - v_offer.confirmed_capacity_base;
+
+  IF v_needed_base > v_remaining THEN
+    IF v_remaining <= 0 THEN
+      UPDATE public.seller_product_offers SET status = 'sold_out' WHERE id = p_offer_id;
+    END IF;
+    RAISE EXCEPTION 'Insufficient capacity. Remaining: % %, requested: % %.',
+      v_remaining, v_offer.base_unit, v_needed_base, v_offer.base_unit;
+  END IF;
+
+  UPDATE public.seller_product_offers
+     SET reserved_capacity_base = reserved_capacity_base + v_needed_base,
+         status = CASE
+           WHEN (reserved_capacity_base + v_needed_base + confirmed_capacity_base) >= total_capacity_base
+           THEN 'sold_out'
+           ELSE status
+         END
+   WHERE id = p_offer_id;
+
+  INSERT INTO public.offer_capacity_reservations (
+    offer_id, variant_id, customer_id, idempotency_key, units_requested,
+    capacity_base_reserved, status, expires_at
+  )
+  VALUES (
+    p_offer_id, p_variant_id, v_customer_id, v_clean_key, p_units,
+    v_needed_base, 'reserved', NOW() + make_interval(mins => p_ttl_minutes)
+  )
+  RETURNING id INTO v_res_id;
+
+  RETURN jsonb_build_object(
+    'idempotent', FALSE,
+    'reservation_id', v_res_id,
+    'reserved_base', v_needed_base,
+    'base_unit', v_offer.base_unit,
+    'expires_at', NOW() + make_interval(mins => p_ttl_minutes)
+  );
+END;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 2. Double-Release-Proof Expired Reservation Sweeper
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.release_expired_offer_reservations()
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_res RECORD;
+  v_released_count INTEGER := 0;
+BEGIN
+  FOR v_res IN
+    SELECT id, offer_id, capacity_base_reserved
+      FROM public.offer_capacity_reservations
+     WHERE status = 'reserved'
+       AND expires_at <= NOW()
+       FOR UPDATE SKIP LOCKED
+  LOOP
+    -- Atomic state transition ensures a reservation can NEVER be decremented twice
+    UPDATE public.offer_capacity_reservations
+       SET status = 'expired',
+           released_reason = 'ttl_expired'
+     WHERE id = v_res.id
+       AND status = 'reserved';
+
+    IF FOUND THEN
+      UPDATE public.seller_product_offers
+         SET reserved_capacity_base = GREATEST(0, reserved_capacity_base - v_res.capacity_base_reserved),
+             status = CASE
+               WHEN status = 'sold_out'
+                    AND NOW() < customer_order_deadline
+                    AND (total_capacity_base - GREATEST(0, reserved_capacity_base - v_res.capacity_base_reserved) - confirmed_capacity_base) > 0
+               THEN 'open'
+               ELSE status
+             END
+       WHERE id = v_res.offer_id;
+
+      v_released_count := v_released_count + 1;
+    END IF;
+  END LOOP;
+
+  RETURN v_released_count;
+END;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 3. Confirm Reservation Atomically (Rejects Expired Reservations)
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.confirm_offer_reservation(
+  p_reservation_id UUID,
+  p_order_id UUID
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_res public.offer_capacity_reservations%ROWTYPE;
+BEGIN
+  -- Strictly server-side (service_role) or admin caller
+  IF auth.uid() IS NOT NULL AND NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Only server-side payment verification or admins may confirm reservations.';
+  END IF;
+
+  SELECT * INTO v_res
+    FROM public.offer_capacity_reservations
+   WHERE id = p_reservation_id
+     FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Reservation not found.';
+  END IF;
+
+  IF v_res.status = 'confirmed' THEN
+    RETURN jsonb_build_object('idempotent', TRUE, 'status', 'confirmed');
+  END IF;
+
+  IF v_res.status <> 'reserved' OR v_res.expires_at <= NOW() THEN
+    -- Mark exception so ops triggers refund/replacement instead of silent oversell
+    UPDATE public.offer_capacity_reservations
+       SET status = 'exception_oversold',
+           order_id = p_order_id,
+           released_reason = 'late_payment_after_expiry'
+     WHERE id = p_reservation_id AND status = 'reserved';
+    RAISE EXCEPTION 'Reservation expired or invalid; route payment to exception/refund workflow.';
+  END IF;
+
+  UPDATE public.offer_capacity_reservations
+     SET status = 'confirmed',
+         order_id = p_order_id
+   WHERE id = p_reservation_id;
+
+  UPDATE public.seller_product_offers
+     SET reserved_capacity_base = GREATEST(0, reserved_capacity_base - v_res.capacity_base_reserved),
+         confirmed_capacity_base = confirmed_capacity_base + v_res.capacity_base_reserved
+   WHERE id = v_res.offer_id;
+
+  RETURN jsonb_build_object('idempotent', FALSE, 'status', 'confirmed', 'reservation_id', p_reservation_id);
+END;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 4. Strengthen Column-Level Guards on sellers, products & seller_product_offers
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.guard_seller_privileged_columns()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NOT NULL AND NOT public.is_admin() THEN
+    IF TG_OP = 'INSERT' THEN
+      NEW.status := 'pending';
+      NEW.lifecycle_status := 'draft';
+      NEW.payout_verified := FALSE;
+      NEW.reliability_score := 100;
+      NEW.avg_acceptance_minutes := NULL;
+      NEW.approved_by := NULL;
+      NEW.approved_at := NULL;
+    ELSIF TG_OP = 'UPDATE' THEN
+      IF NEW.status IS DISTINCT FROM OLD.status
+         OR NEW.lifecycle_status IS DISTINCT FROM OLD.lifecycle_status
+         OR NEW.payout_verified IS DISTINCT FROM OLD.payout_verified
+         OR NEW.reliability_score IS DISTINCT FROM OLD.reliability_score
+         OR NEW.avg_acceptance_minutes IS DISTINCT FROM OLD.avg_acceptance_minutes
+         OR NEW.approved_by IS DISTINCT FROM OLD.approved_by
+         OR NEW.approved_at IS DISTINCT FROM OLD.approved_at THEN
+        RAISE EXCEPTION 'Only PLAZ administrators may modify seller approval, lifecycle, reliability, or payout fields.';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.guard_product_privileged_columns()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NOT NULL AND NOT (
+    public.has_role('super_admin') OR public.has_role('admin')
+    OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer')
+  ) THEN
+    IF TG_OP = 'INSERT' THEN
+      NEW.approval_status := 'pending';
+      NEW.lifecycle_status := 'draft';
+      NEW.is_active := FALSE;
+      NEW.has_verified_organic_evidence := FALSE;
+      NEW.approved_by := NULL;
+      NEW.approved_at := NULL;
+    ELSIF TG_OP = 'UPDATE' THEN
+      IF NEW.approval_status IS DISTINCT FROM OLD.approval_status
+         OR NEW.lifecycle_status IS DISTINCT FROM OLD.lifecycle_status
+         OR NEW.has_verified_organic_evidence IS DISTINCT FROM OLD.has_verified_organic_evidence
+         OR NEW.approved_by IS DISTINCT FROM OLD.approved_by
+         OR NEW.approved_at IS DISTINCT FROM OLD.approved_at THEN
+        RAISE EXCEPTION 'Only PLAZ quality/admin reviewers may approve products, change lifecycle status, or verify organic claims.';
+      END IF;
+      IF NEW.is_active = TRUE AND OLD.approval_status <> 'approved' THEN
+        RAISE EXCEPTION 'Unapproved products cannot be activated by sellers.';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+-- Prevent sellers from directly tampering with reserved/confirmed/cancelled capacity counters
+CREATE OR REPLACE FUNCTION public.guard_offer_privileged_columns()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NOT NULL AND NOT public.is_admin() THEN
+    IF TG_OP = 'INSERT' THEN
+      NEW.reserved_capacity_base := 0;
+      NEW.confirmed_capacity_base := 0;
+      NEW.cancelled_capacity_base := 0;
+    ELSIF TG_OP = 'UPDATE' THEN
+      IF NEW.reserved_capacity_base IS DISTINCT FROM OLD.reserved_capacity_base
+         OR NEW.confirmed_capacity_base IS DISTINCT FROM OLD.confirmed_capacity_base
+         OR NEW.cancelled_capacity_base IS DISTINCT FROM OLD.cancelled_capacity_base THEN
+        RAISE EXCEPTION 'Reserved, confirmed, and cancelled capacity counters are system-managed and cannot be modified directly.';
+      END IF;
+      IF NEW.total_capacity_base < (OLD.reserved_capacity_base + OLD.confirmed_capacity_base) THEN
+        RAISE EXCEPTION 'Total capacity cannot be reduced below committed (reserved + confirmed) quantity.';
+      END IF;
+    END IF;
+  END IF;
+
+  IF TG_OP = 'UPDATE' AND NEW.total_capacity_base IS DISTINCT FROM OLD.total_capacity_base THEN
+    INSERT INTO public.offer_events (offer_id, actor_user_id, event_type, before_json, after_json)
+    VALUES (
+      NEW.id,
+      auth.uid(),
+      'capacity_changed',
+      jsonb_build_object('total_capacity_base', OLD.total_capacity_base),
+      jsonb_build_object('total_capacity_base', NEW.total_capacity_base)
+    );
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_offers_guard_privileged ON public.seller_product_offers;
+CREATE TRIGGER trg_offers_guard_privileged
+  BEFORE INSERT OR UPDATE ON public.seller_product_offers
+  FOR EACH ROW
+  EXECUTE FUNCTION public.guard_offer_privileged_columns();
+
+-- -----------------------------------------------------------------------------
+-- 5. Restrict offer_variants_read (No Public Leak of Unpublished/Cancelled Offers)
+-- -----------------------------------------------------------------------------
+DROP POLICY IF EXISTS offer_variants_read ON public.offer_pack_variants;
+CREATE POLICY offer_variants_read ON public.offer_pack_variants
+  FOR SELECT USING (
+    EXISTS (
+      SELECT 1 FROM public.seller_product_offers o
+      WHERE o.id = offer_id
+        AND (
+          o.status IN ('open', 'sold_out', 'scheduled')
+          OR o.seller_id = public.current_seller_id()
+          OR public.is_admin()
+        )
+    )
+  );
+
+-- -----------------------------------------------------------------------------
+-- 6. Missing updated_at & Audit Triggers on 00011 Mutable/Sensitive Tables
+-- -----------------------------------------------------------------------------
+DO $$
+DECLARE
+  tbl TEXT;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY[
+    'product_tag_applications',
+    'offer_recurring_schedules',
+    'seller_product_offers',
+    'offer_capacity_reservations',
+    'order_fulfilment_groups',
+    'product_recalls',
+    'knowledge_articles'
+  ]
+  LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_updated_at ON public.%I;', tbl, tbl);
+    EXECUTE format(
+      'CREATE TRIGGER trg_%I_updated_at BEFORE UPDATE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();',
+      tbl, tbl
+    );
+  END LOOP;
+END;
+$$;
+
+DO $$
+DECLARE
+  tbl TEXT;
+BEGIN
+  FOREACH tbl IN ARRAY ARRAY[
+    'product_active_tags',
+    'seller_product_offers',
+    'product_recalls',
+    'maker_checker_approvals'
+  ]
+  LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS trg_%I_audit ON public.%I;', tbl, tbl);
+    EXECUTE format(
+      'CREATE TRIGGER trg_%I_audit AFTER INSERT OR UPDATE OR DELETE ON public.%I FOR EACH ROW EXECUTE FUNCTION public.log_admin_audit();',
+      tbl, tbl
+    );
+  END LOOP;
+END;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- 7. Explicit REVOKE / GRANT EXECUTE Permissions on Public Functions
+-- -----------------------------------------------------------------------------
+-- Trigger & internal functions: block direct RPC execution by PUBLIC / anon / authenticated
+REVOKE ALL ON FUNCTION public.set_updated_at() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.handle_new_auth_user() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.prevent_immutable_mutation() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.log_admin_audit() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.guard_seller_privileged_columns() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.guard_seller_document_columns() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.guard_product_privileged_columns() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.guard_customer_privileged_columns() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.guard_wallet_setting() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.guard_offer_privileged_columns() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.validate_awarded_badge_evidence() FROM PUBLIC, anon, authenticated;
+
+-- Privileged capacity RPCs
+REVOKE ALL ON FUNCTION public.reserve_offer_capacity(UUID, UUID, INTEGER, TEXT, INTEGER) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reserve_offer_capacity(UUID, UUID, INTEGER, TEXT, INTEGER) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.release_expired_offer_reservations() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.release_expired_offer_reservations() TO service_role;
+
+REVOKE ALL ON FUNCTION public.confirm_offer_reservation(UUID, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.confirm_offer_reservation(UUID, UUID) TO authenticated, service_role;
+
+-- Read-only STABLE RLS helper functions must remain callable for RLS policy evaluation
+GRANT EXECUTE ON FUNCTION public.has_role(public.plaz_role) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.current_seller_id() TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.current_customer_id() TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.current_delivery_partner_id() TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.seller_has_order(UUID) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.customer_owns_order(UUID) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.partner_assigned_to_shipment(UUID) TO anon, authenticated, service_role;
+
+
 -- >>>>>>>>>>>>>>>>>>>> seed/seed.sql <<<<<<<<<<<<<<<<<<<<
 
 -- =============================================================================
@@ -1968,4 +3257,25 @@ VALUES
   ('verification.expiry_warning_days', '[30, 14, 7]'::jsonb, 'Days prior to document/lab report expiry to emit reminders.', FALSE),
   ('logistics.default_volumetric_divisor', '5000'::jsonb, 'Default cm3/kg volumetric weight divisor.', FALSE)
 ON CONFLICT (key) DO NOTHING;
+
+-- Indicative launch commission baseline (Master Brief Â§11 â€” Admin configurable)
+INSERT INTO public.seller_commissions (name, category_id, commission_type, value, is_active)
+SELECT 'Launch Baseline: Fruits & Vegetables (4%)', id, 'percentage', 4, TRUE
+FROM public.product_categories WHERE slug = 'fruits-and-vegetables'
+AND NOT EXISTS (SELECT 1 FROM public.seller_commissions WHERE name = 'Launch Baseline: Fruits & Vegetables (4%)');
+
+INSERT INTO public.seller_commissions (name, category_id, commission_type, value, is_active)
+SELECT 'Launch Baseline: Dairy (5%)', id, 'percentage', 5, TRUE
+FROM public.product_categories WHERE slug = 'dairy'
+AND NOT EXISTS (SELECT 1 FROM public.seller_commissions WHERE name = 'Launch Baseline: Dairy (5%)');
+
+INSERT INTO public.seller_commissions (name, category_id, commission_type, value, is_active)
+SELECT 'Launch Baseline: Meat (6%)', id, 'percentage', 6, TRUE
+FROM public.product_categories WHERE slug = 'meat'
+AND NOT EXISTS (SELECT 1 FROM public.seller_commissions WHERE name = 'Launch Baseline: Meat (6%)');
+
+INSERT INTO public.seller_commissions (name, category_id, commission_type, value, is_active)
+SELECT 'Launch Baseline: Snacks (8%)', id, 'percentage', 8, TRUE
+FROM public.product_categories WHERE slug = 'snacks'
+AND NOT EXISTS (SELECT 1 FROM public.seller_commissions WHERE name = 'Launch Baseline: Snacks (8%)');
 

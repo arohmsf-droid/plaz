@@ -5,6 +5,8 @@ import { findNavItemBySlug } from '@/lib/nav';
 import { LogisticsSimulator } from '@/components/LogisticsSimulator';
 import { CommercialSimulator } from '@/components/CommercialSimulator';
 import { BadgeEligibilityChecker } from '@/components/BadgeEligibilityChecker';
+import { ReplacementSimulator } from '@/components/ReplacementSimulator';
+import { OfferCapacitySimulator } from '@/components/OfferCapacitySimulator';
 import { LiveTableBrowser } from '@/components/LiveTableBrowser';
 
 const TABLE_VIEWS: Record<
@@ -103,6 +105,30 @@ const TABLE_VIEWS: Record<
     table: 'system_settings',
     columns: ['key', 'value_json', 'description', 'is_public'],
   },
+  'product-tags': {
+    table: 'product_active_tags',
+    columns: ['id', 'product_id', 'tag_tier', 'evidence_ref_summary', 'expires_at', 'is_active'],
+  },
+  offers: {
+    table: 'seller_product_offers',
+    columns: ['id', 'fulfilment_date', 'base_unit', 'total_capacity_base', 'reserved_capacity_base', 'confirmed_capacity_base', 'status'],
+  },
+  recovery: {
+    table: 'order_fulfilment_groups',
+    columns: ['id', 'order_id', 'seller_id', 'acceptance_status', 'allow_auto_replacement', 'seller_acceptance_deadline'],
+  },
+  recalls: {
+    table: 'product_recalls',
+    columns: ['id', 'recall_code', 'product_id', 'severity', 'status', 'created_at'],
+  },
+  knowledge: {
+    table: 'knowledge_articles',
+    columns: ['id', 'slug', 'title', 'content_type', 'is_confidential_internal', 'status', 'version'],
+  },
+  approvals: {
+    table: 'maker_checker_approvals',
+    columns: ['id', 'action_type', 'entity_table', 'requested_by', 'approved_by', 'status'],
+  },
 };
 
 interface SectionPageProps {
@@ -136,6 +162,8 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
       {item.slug === 'logistics' && <LogisticsSimulator />}
       {item.slug === 'commercial' && <CommercialSimulator />}
       {item.slug === 'badges' && <BadgeEligibilityChecker />}
+      {item.slug === 'recovery' && <ReplacementSimulator />}
+      {item.slug === 'offers' && <OfferCapacitySimulator />}
 
       {tableConfig && (
         <LiveTableBrowser

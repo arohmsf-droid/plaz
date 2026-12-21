@@ -67,3 +67,24 @@ VALUES
   ('verification.expiry_warning_days', '[30, 14, 7]'::jsonb, 'Days prior to document/lab report expiry to emit reminders.', FALSE),
   ('logistics.default_volumetric_divisor', '5000'::jsonb, 'Default cm3/kg volumetric weight divisor.', FALSE)
 ON CONFLICT (key) DO NOTHING;
+
+-- Indicative launch commission baseline (Master Brief §11 — Admin configurable)
+INSERT INTO public.seller_commissions (name, category_id, commission_type, value, is_active)
+SELECT 'Launch Baseline: Fruits & Vegetables (4%)', id, 'percentage', 4, TRUE
+FROM public.product_categories WHERE slug = 'fruits-and-vegetables'
+AND NOT EXISTS (SELECT 1 FROM public.seller_commissions WHERE name = 'Launch Baseline: Fruits & Vegetables (4%)');
+
+INSERT INTO public.seller_commissions (name, category_id, commission_type, value, is_active)
+SELECT 'Launch Baseline: Dairy (5%)', id, 'percentage', 5, TRUE
+FROM public.product_categories WHERE slug = 'dairy'
+AND NOT EXISTS (SELECT 1 FROM public.seller_commissions WHERE name = 'Launch Baseline: Dairy (5%)');
+
+INSERT INTO public.seller_commissions (name, category_id, commission_type, value, is_active)
+SELECT 'Launch Baseline: Meat (6%)', id, 'percentage', 6, TRUE
+FROM public.product_categories WHERE slug = 'meat'
+AND NOT EXISTS (SELECT 1 FROM public.seller_commissions WHERE name = 'Launch Baseline: Meat (6%)');
+
+INSERT INTO public.seller_commissions (name, category_id, commission_type, value, is_active)
+SELECT 'Launch Baseline: Snacks (8%)', id, 'percentage', 8, TRUE
+FROM public.product_categories WHERE slug = 'snacks'
+AND NOT EXISTS (SELECT 1 FROM public.seller_commissions WHERE name = 'Launch Baseline: Snacks (8%)');

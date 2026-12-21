@@ -8,8 +8,9 @@ export default function CheckoutPage() {
   const [subtotal, setSubtotal] = useState(650);
   const [discount, setDiscount] = useState(50);
   const [deliveryCharge, setDeliveryCharge] = useState(40);
-  const [orderType, setOrderType] = useState<'standard' | 'pre_order' | 'batch_order' | 'subscription'>('standard');
+  const [orderType, setOrderType] = useState<'standard' | 'pre_order' | 'batch_order' | 'subscription'>('pre_order');
   const [method, setMethod] = useState<'upi' | 'card' | 'netbanking'>('upi');
+  const [allowEquivalentReplacement, setAllowEquivalentReplacement] = useState(false);
 
   const summary = calculateCheckoutSummary({
     itemsSubtotalInr: subtotal,
@@ -95,11 +96,32 @@ export default function CheckoutPage() {
           </label>
         </div>
 
+        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-sky-400/30 bg-sky-500/10 p-3.5 text-xs text-slate-100">
+          <input
+            type="checkbox"
+            checked={allowEquivalentReplacement}
+            onChange={(e) => setAllowEquivalentReplacement(e.target.checked)}
+            className="mt-0.5 h-4 w-4 shrink-0"
+          />
+          <span>
+            <strong className="text-sky-200">
+              Equivalent-seller automatic replacement consent (Master Brief §8)
+            </strong>
+            <br />
+            If the original seller cannot fulfil, allow PLAZ to automatically replace only with an
+            exact-spec product having the <strong>same or higher verification tag</strong> (never
+            downgraded; Organic requires independent evidence), <strong>same price, quantity, pack</strong>,
+            and <strong>same or earlier delivery date</strong>. Any difference always asks for your
+            approval first.
+          </span>
+        </label>
+
         <div className="flex items-start gap-2.5 rounded-lg border border-white/10 bg-plaz-navy-950/60 p-3 text-xs text-slate-300">
           <Lock className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
           <span>
             Stored-value customer wallets are intentionally disabled pending regulatory compliance
-            review. All payments route through regulated payment gateways.
+            review. All payments route through regulated payment gateways. Delivery charges are not
+            commissionable by default.
           </span>
         </div>
       </div>
@@ -127,6 +149,12 @@ export default function CheckoutPage() {
             <div className="flex justify-between text-slate-300">
               <dt>Estimated GST (5%)</dt>
               <dd>₹{summary.taxInr.toFixed(2)}</dd>
+            </div>
+            <div className="flex justify-between text-slate-400">
+              <dt>Replacement Consent</dt>
+              <dd className={allowEquivalentReplacement ? 'text-emerald-300' : 'text-amber-300'}>
+                {allowEquivalentReplacement ? 'Opted In (strict rules)' : 'Ask Me First'}
+              </dd>
             </div>
             <div className="flex justify-between border-t border-white/10 pt-3 text-base font-bold text-white">
               <dt>Total Payable</dt>

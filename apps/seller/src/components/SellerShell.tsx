@@ -22,13 +22,16 @@ export const SELLER_NAV = [
   { slug: 'dashboard', label: 'Dashboard', href: '/seller', icon: LayoutDashboard },
   { slug: 'profile', label: 'Business Profile', href: '/seller/profile', icon: Store },
   { slug: 'kyc', label: 'KYC & Documents', href: '/seller/kyc', icon: FileUp },
-  { slug: 'products', label: 'Products & Pricing', href: '/seller/products', icon: PackagePlus },
+  { slug: 'products', label: 'Products & Pack Rules', href: '/seller/products', icon: PackagePlus },
+  { slug: 'offers', label: 'Dated Daily Offers', href: '/seller/offers', icon: CalendarClock },
+  { slug: 'acceptance', label: 'Order Acceptance Queue', href: '/seller/acceptance', icon: ShoppingBag },
+  { slug: 'production', label: 'Production & Prep Sheet', href: '/seller/production', icon: Boxes },
   { slug: 'inventory', label: 'Inventory & Batches', href: '/seller/inventory', icon: Boxes },
-  { slug: 'orders', label: 'Orders & Hub Drop-off', href: '/seller/orders', icon: ShoppingBag },
-  { slug: 'batches', label: 'Pre-Orders & Batches', href: '/seller/batches', icon: CalendarClock },
+  { slug: 'orders', label: 'Hub Handover & Orders', href: '/seller/orders', icon: ShoppingBag },
   { slug: 'subscriptions', label: 'Subscriptions', href: '/seller/subscriptions', icon: Repeat },
-  { slug: 'verification', label: 'Verification & Labs', href: '/seller/verification', icon: BadgeCheck },
+  { slug: 'verification', label: 'Tags (B/G/O) & Labs', href: '/seller/verification', icon: BadgeCheck },
   { slug: 'earnings', label: 'Earnings & Settlements', href: '/seller/earnings', icon: IndianRupee },
+  { slug: 'knowledge', label: 'Guidance Centre', href: '/seller/knowledge', icon: BadgeCheck },
 ];
 
 export function SellerShell({ children }: { children: React.ReactNode }) {

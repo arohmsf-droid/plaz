@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { fssaiNumberSchema, loginSchema, logisticsRateRuleSchema } from '../src';
+import {
+  custodyScanSchema,
+  fssaiNumberSchema,
+  loginSchema,
+  logisticsRateRuleSchema,
+  offerReservationSchema,
+  otpCodeSchema,
+} from '../src';
 
 describe('validation schemas', () => {
   it('validates 14-digit FSSAI numbers', () => {
@@ -28,5 +35,49 @@ describe('validation schemas', () => {
       minChargeInr: 30,
     });
     expect(res.success).toBe(false);
+  });
+
+  it('validates OTP codes, custody scans, and bounded reservation TTL', () => {
+    expect(otpCodeSchema.safeParse('482910').success).toBe(true);
+    expect(otpCodeSchema.safeParse('12').success).toBe(false);
+
+    expect(
+      custodyScanSchema.safeParse({ trackingNumber: 'PLZ-TRK-1001', stage: 'pickup' }).success,
+    ).toBe(true);
+    expect(
+      custodyScanSchema.safeParse({ trackingNumber: 'x', stage: 'pickup' }).success,
+    ).toBe(false);
+
+    // TTL > 30 minutes rejected
+    expect(
+      offerReservationSchema.safeParse({
+        offerId: '11111111-1111-4111-8111-111111111111',
+        variantId: '22222222-2222-4222-8222-222222222222',
+        unitsRequested: 2,
+        idempotencyKey: 'checkout-key-1234',
+        ttlMinutes: 999,
+      }).success,
+    ).toBe(false);
+
+    // Short idempotency key rejected
+    expect(
+      offerReservationSchema.safeParse({
+        offerId: '11111111-1111-4111-8111-111111111111',
+        variantId: '22222222-2222-4222-8222-222222222222',
+        unitsRequested: 2,
+        idempotencyKey: 'abc',
+        ttlMinutes: 15,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      offerReservationSchema.safeParse({
+        offerId: '11111111-1111-4111-8111-111111111111',
+        variantId: '22222222-2222-4222-8222-222222222222',
+        unitsRequested: 2,
+        idempotencyKey: 'checkout-key-1234',
+        ttlMinutes: 15,
+      }).success,
+    ).toBe(true);
   });
 });

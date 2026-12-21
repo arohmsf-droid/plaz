@@ -41,6 +41,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Link href="/support" className="inline-flex items-center gap-1 hover:text-white">
                 <HelpCircle className="h-3.5 w-3.5" /> Support
               </Link>
+              <Link href="/knowledge" className="hover:text-white">
+                Guidance
+              </Link>
             </nav>
 
             <div className="flex items-center gap-2">

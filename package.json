@@ -7,6 +7,7 @@
     "apps/admin",
     "apps/seller",
     "apps/customer",
+    "apps/partner",
     "packages/*"
   ],
   "engines": {
@@ -17,10 +18,12 @@
     "dev:admin": "npm run dev --workspace=@plaz/admin",
     "dev:seller": "npm run dev --workspace=@plaz/seller",
     "dev:customer": "npm run dev --workspace=@plaz/customer",
+    "dev:partner": "npm run dev --workspace=@plaz/partner",
     "build:admin": "npm run build --workspace=@plaz/admin",
     "build:seller": "npm run build --workspace=@plaz/seller",
     "build:customer": "npm run build --workspace=@plaz/customer",
-    "build:web": "npm run build:admin && npm run build:seller && npm run build:customer",
+    "build:partner": "npm run build --workspace=@plaz/partner",
+    "build:web": "npm run build:admin && npm run build:seller && npm run build:customer && npm run build:partner",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "vitest run",
     "test:watch": "vitest"
