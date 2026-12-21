@@ -1,19 +1,30 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { complaintSchema } from '@plaz/validation';
+import { complaintSchema, mediaUploadLimitMap, validateFileSizeAndType } from '@plaz/validation';
 
 export default function SupportPage() {
   const [subject, setSubject] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<'quality' | 'delivery' | 'payment' | 'refund' | 'compliance'>('quality');
+  const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const parsed = complaintSchema.safeParse({ subject, description, category, priority: 'normal' });
     if (!parsed.success) return setMsg(parsed.error.issues[0]?.message ?? 'Invalid complaint input');
-    setMsg('Ticket validated! Connect Supabase Cloud to persist to public.complaints.');
+    if (evidenceFile) {
+      const fileCheck = validateFileSizeAndType({
+        fileName: evidenceFile.name,
+        mimeType: evidenceFile.type,
+        sizeBytes: evidenceFile.size,
+        maxBytes: mediaUploadLimitMap['order-evidence'],
+        allowPdf: true,
+      });
+      if (!fileCheck.ok) return setMsg(fileCheck.error);
+    }
+    setMsg('Ticket & evidence validated! Connect Supabase Cloud to persist to public.complaints and upload to private bucket `order-evidence`.');
   }
 
   return (
@@ -55,6 +66,17 @@ export default function SupportPage() {
             onChange={(e) => setDescription(e.target.value)}
             className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
           />
+          <label className="block text-xs text-slate-300">
+            <span className="mb-1 block text-slate-400">
+              Supporting photo / PDF evidence (optional, max 8 MB, no video)
+            </span>
+            <input
+              type="file"
+              accept=".pdf,image/jpeg,image/png,image/webp"
+              onChange={(e) => setEvidenceFile(e.target.files?.[0] ?? null)}
+              className="text-xs text-slate-300"
+            />
+          </label>
           <button
             type="submit"
             className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500"

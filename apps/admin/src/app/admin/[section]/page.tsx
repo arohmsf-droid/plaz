@@ -7,6 +7,7 @@ import { CommercialSimulator } from '@/components/CommercialSimulator';
 import { BadgeEligibilityChecker } from '@/components/BadgeEligibilityChecker';
 import { ReplacementSimulator } from '@/components/ReplacementSimulator';
 import { OfferCapacitySimulator } from '@/components/OfferCapacitySimulator';
+import { DocumentViewerPanel } from '@/components/DocumentViewerDrawer';
 import { LiveTableBrowser } from '@/components/LiveTableBrowser';
 
 const TABLE_VIEWS: Record<
@@ -129,6 +130,14 @@ const TABLE_VIEWS: Record<
     table: 'maker_checker_approvals',
     columns: ['id', 'action_type', 'entity_table', 'requested_by', 'approved_by', 'status'],
   },
+  disclosures: {
+    table: 'customer_disclosures',
+    columns: ['id', 'display_title', 'source_table', 'source_scope', 'scan_status', 'redaction_confirmed', 'status', 'expiry_date'],
+  },
+  'seller-media': {
+    table: 'seller_media',
+    columns: ['id', 'seller_id', 'facility_id', 'category', 'scan_status', 'review_status', 'is_public_disclosable', 'version'],
+  },
 };
 
 interface SectionPageProps {
@@ -164,6 +173,12 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
       {item.slug === 'badges' && <BadgeEligibilityChecker />}
       {item.slug === 'recovery' && <ReplacementSimulator />}
       {item.slug === 'offers' && <OfferCapacitySimulator />}
+      {item.slug === 'kyc' && <DocumentViewerPanel defaultTargetType="seller_document" />}
+      {item.slug === 'lab-reports' && <DocumentViewerPanel defaultTargetType="lab_report" />}
+      {item.slug === 'disclosures' && <DocumentViewerPanel defaultTargetType="customer_disclosure" />}
+      {item.slug === 'seller-media' && <DocumentViewerPanel defaultTargetType="seller_media" />}
+      {item.slug === 'products' && <DocumentViewerPanel defaultTargetType="product_staging" />}
+      {item.slug === 'orders' && <DocumentViewerPanel defaultTargetType="order_evidence" />}
 
       {tableConfig && (
         <LiveTableBrowser

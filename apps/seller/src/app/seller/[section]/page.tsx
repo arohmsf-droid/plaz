@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
-import { FileUp, PackagePlus, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
+import { PackagePlus, ShieldCheck } from 'lucide-react';
 import { useParams } from 'next/navigation';
 import type { OfferStatus } from '@plaz/types';
 import { convertPackUnitsToBase, evaluateOfferReservation } from '@plaz/business-logic';
-import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
+import { MediaUploader } from '@/components/MediaUploader';
 
 const SECTION_META: Record<string, { title: string; desc: string; tables: string[] }> = {
   profile: {
@@ -15,7 +15,7 @@ const SECTION_META: Record<string, { title: string; desc: string; tables: string
   },
   kyc: {
     title: 'KYC & Compliance Documents',
-    desc: 'Upload PDFs/images directly to private bucket `seller-kyc-docs`. Approval is strictly controlled by PLAZ compliance staff.',
+    desc: 'Upload PDFs/images directly to restricted private buckets `identity-documents` and `verification-documents`. Approval is strictly controlled by PLAZ compliance staff.',
     tables: ['seller_documents', 'seller_verifications'],
   },
   products: {
@@ -83,10 +83,6 @@ export default function SellerSectionPage() {
     desc: 'Seller workspace module connected to shared Supabase backend.',
     tables: ['sellers'],
   };
-  const [msg, setMsg] = useState<string | null>(null);
-  const [docType, setDocType] = useState('fssai_license');
-  const [docNum, setDocNum] = useState('');
-  const [file, setFile] = useState<File | null>(null);
   const [packSizeKg, setPackSizeKg] = useState(0.5);
   const [packUnits, setPackUnits] = useState(4);
   const offerCapacityPreview = evaluateOfferReservation(
@@ -101,32 +97,6 @@ export default function SellerSectionPage() {
     { packSizeBase: packSizeKg, unitsRequested: packUnits, minOrderQty: 1, maxOrderQty: 50 },
   );
 
-  async function handleKycUpload(e: FormEvent) {
-    e.preventDefault();
-    if (!file) return setMsg('Please select a PDF or image file first.');
-    if (!isSupabaseConfigured()) {
-      setMsg('Ready to upload! Connect Supabase Cloud in apps/seller/.env.local to store files in private bucket seller-kyc-docs.');
-      return;
-    }
-    const supabase = createBrowserSupabaseClient();
-    if (!supabase) return;
-    const { data: seller } = await supabase.from('sellers').select('id').single();
-    if (!seller) return setMsg('Complete Seller Onboarding first.');
-    const path = `${seller.id}/${Date.now()}-${file.name}`;
-    const { error: upErr } = await supabase.storage.from('seller-kyc-docs').upload(path, file);
-    if (upErr) return setMsg(upErr.message);
-    const { error: dbErr } = await supabase.from('seller_documents').insert({
-      seller_id: seller.id,
-      document_type: docType,
-      document_number: docNum || null,
-      storage_path: path,
-      mime_type: file.type,
-      file_size_bytes: file.size,
-      status: 'pending',
-    });
-    setMsg(dbErr ? dbErr.message : 'Document uploaded privately for PLAZ compliance review.');
-  }
-
   return (
     <div className="space-y-6">
       <div>
@@ -135,44 +105,42 @@ export default function SellerSectionPage() {
       </div>
 
       {slug === 'kyc' && (
-        <form onSubmit={handleKycUpload} className="plaz-panel space-y-4 p-5">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <FileUp className="h-4 w-4 text-emerald-400" />
-            <span>Upload Private KYC / Compliance Document</span>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <select
-              value={docType}
-              onChange={(e) => setDocType(e.target.value)}
-              className="rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-xs text-white"
-            >
-              <option value="fssai_license">FSSAI License</option>
-              <option value="gst_certificate">GST Certificate</option>
-              <option value="pan">PAN Card</option>
-              <option value="facility_license">Facility License</option>
-              <option value="id_proof">Authorized Signatory ID</option>
-            </select>
-            <input
-              placeholder="Document Number"
-              value={docNum}
-              onChange={(e) => setDocNum(e.target.value)}
-              className="rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-xs text-white"
-            />
-            <input
-              type="file"
-              accept=".pdf,image/jpeg,image/png,image/webp"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              className="text-xs text-slate-300"
-            />
-          </div>
-          <button
-            type="submit"
-            className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
-          >
-            Upload to Private Storage
-          </button>
-          {msg && <p className="text-xs text-sky-200">{msg}</p>}
-        </form>
+        <div className="space-y-4">
+          <MediaUploader
+            mode="identity_doc"
+            title="Restricted Identity & KYC Documents (PAN / ID / Bank Proof)"
+            allowPdf
+          />
+          <MediaUploader
+            mode="regulatory_doc"
+            title="Regulatory, FSSAI (Premises) & Organic Certificates"
+            allowPdf
+          />
+        </div>
+      )}
+
+      {slug === 'verification' && (
+        <MediaUploader
+          mode="lab_report"
+          title="Upload Product / Batch Laboratory Testing Report"
+          allowPdf
+        />
+      )}
+
+      {slug === 'profile' && (
+        <MediaUploader
+          mode="seller_media"
+          title="Upload Storefront, Farm, Kitchen, Machinery & Hygiene Media"
+          allowPdf={false}
+        />
+      )}
+
+      {slug === 'products' && (
+        <MediaUploader
+          mode="product_staging"
+          title="Upload Product Image to Private Staging (Promoted After Approval)"
+          allowPdf={false}
+        />
       )}
 
       {slug === 'offers' && (

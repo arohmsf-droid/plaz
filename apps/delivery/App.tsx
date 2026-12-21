@@ -12,7 +12,9 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { deliveryTheme } from './src/theme';
 import { isDeliverySupabaseConfigured } from './src/lib/supabase';
+import { generateUuidV4, uploadDeliveryEvidence } from './src/lib/media';
 import type { DeliveryTab } from './src/types';
+import * as ImagePicker from 'expo-image-picker';
 
 const TABS: Array<{ key: DeliveryTab; label: string }> = [
   { key: 'home', label: 'Home' },
@@ -28,6 +30,43 @@ export default function App() {
   const [isAvailable, setIsAvailable] = useState(false);
   const [otpInput, setOtpInput] = useState('');
   const [podMessage, setPodMessage] = useState<string | null>(null);
+  const [orderIdInput, setOrderIdInput] = useState('');
+
+  async function captureAndUploadPod() {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (!perm.granted) {
+      setPodMessage('Camera permission is required to capture Proof of Delivery.');
+      return;
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images'],
+      quality: 0.7,
+    });
+    if (result.canceled || !result.assets[0]) return;
+    const asset = result.assets[0];
+    const mime = asset.mimeType || 'image/jpeg';
+    const size = asset.fileSize || 0;
+    if (!orderIdInput.trim()) {
+      setPodMessage('Photo captured! Enter assigned Order UUID to upload to order-evidence.');
+      return;
+    }
+    let evidenceId: string;
+    try {
+      evidenceId = generateUuidV4();
+    } catch (err) {
+      setPodMessage((err as Error).message);
+      return;
+    }
+    const up = await uploadDeliveryEvidence({
+      orderId: orderIdInput.trim(),
+      stage: 'delivery_pod',
+      evidenceId,
+      uri: asset.uri,
+      mimeType: mime,
+      sizeBytes: size || 1,
+    });
+    setPodMessage(up.message);
+  }
 
   function confirmPod() {
     if (!/^\d{4,6}$/.test(otpInput.trim())) {
@@ -108,12 +147,22 @@ export default function App() {
             <Text style={styles.cardTitle}>Proof of Delivery (OTP + Photo)</Text>
             <TextInput
               style={styles.input}
+              placeholder="Assigned Order UUID"
+              placeholderTextColor={deliveryTheme.muted}
+              value={orderIdInput}
+              onChangeText={setOrderIdInput}
+            />
+            <TextInput
+              style={styles.input}
               keyboardType="number-pad"
               placeholder="Enter customer delivery OTP"
               placeholderTextColor={deliveryTheme.muted}
               value={otpInput}
               onChangeText={setOtpInput}
             />
+            <TouchableOpacity style={styles.button} onPress={captureAndUploadPod}>
+              <Text style={styles.buttonText}>Capture &amp; Upload Proof Photo</Text>
+            </TouchableOpacity>
             <TouchableOpacity style={styles.button} onPress={confirmPod}>
               <Text style={styles.buttonText}>Validate Proof of Delivery</Text>
             </TouchableOpacity>

@@ -4,3 +4,4 @@ export * from './logistics';
 export * from './commercial';
 export * from './verification';
 export * from './master-brief';
+export * from './media';
