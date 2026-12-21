@@ -20,11 +20,13 @@ Deno.serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
   );
 
+  const nowIso = new Date().toISOString();
   const { data: jobs } = await adminClient
     .from('background_jobs')
     .select('id, payload_json, attempts, max_attempts')
     .eq('job_type', 'storage_legal_erase')
     .eq('status', 'queued')
+    .lte('scheduled_for', nowIso)
     .limit(25);
 
   let erased = 0;
@@ -32,21 +34,43 @@ Deno.serve(async (req) => {
 
   for (const job of jobs ?? []) {
     const p = job.payload_json as { table: string; id: string; bucket: string; path: string; order_ref: string };
+    const nextAttempt = job.attempts + 1;
     await adminClient
       .from('background_jobs')
-      .update({ status: 'running', started_at: new Date().toISOString(), attempts: job.attempts + 1 })
+      .update({ status: 'running', started_at: new Date().toISOString(), attempts: nextAttempt })
       .eq('id', job.id);
 
     const { error: rmErr } = await adminClient.storage.from(p.bucket).remove([p.path]);
     if (rmErr) {
       failed++;
+      const isDeadLetter = nextAttempt >= job.max_attempts;
+      const backoffMs = Math.pow(2, nextAttempt) * 60_000;
+      const nextScheduled = new Date(Date.now() + backoffMs).toISOString();
       await adminClient
         .from('background_jobs')
         .update({
-          status: job.attempts + 1 >= job.max_attempts ? 'dead_letter' : 'queued',
+          status: isDeadLetter ? 'dead_letter' : 'queued',
+          scheduled_for: isDeadLetter ? nowIso : nextScheduled,
           last_error: rmErr.message,
         })
         .eq('id', job.id);
+
+      await adminClient.from('audit_logs').insert({
+        actor_user_id: auth.actorId,
+        action: isDeadLetter ? 'STORAGE_LEGAL_ERASE_DEAD_LETTER' : 'STORAGE_LEGAL_ERASE_RETRY_SCHEDULED',
+        entity_table: p.table,
+        entity_id: p.id,
+        after_state: {
+          job_id: job.id,
+          attempt: nextAttempt,
+          max_attempts: job.max_attempts,
+          bucket: p.bucket,
+          path: p.path,
+          order_ref: p.order_ref,
+          error: rmErr.message,
+          next_scheduled_for: isDeadLetter ? null : nextScheduled,
+        },
+      });
       continue;
     }
 

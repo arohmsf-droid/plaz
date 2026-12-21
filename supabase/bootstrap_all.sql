@@ -1,7 +1,7 @@
 -- =============================================================================
 -- PLAZ Complete Database Bootstrap (GENERATED — DO NOT EDIT MANUALLY)
 -- Concatenates migrations 00001 through 00015 + seed/seed.sql
--- Generated: 2026-12-21 18:18:30 +05:30
+-- Generated: 2026-12-21 20:19:22 +05:30
 -- =============================================================================
 
 -- >>> BEGIN 00001_extensions_and_enums.sql
@@ -3359,7 +3359,8 @@ WHERE o.bucket_id IN ('seller-kyc-docs', 'lab-reports', 'inspection-evidence', '
 ON CONFLICT (bucket_id, object_name) DO NOTHING;
 
 -- -----------------------------------------------------------------------------
--- 4. Extend Existing Domain Tables (NOT VALID path checks protect legacy rows!)
+-- 4. Extend Existing Domain Tables (path enforcement via triggers so legacy
+--    rows allow unrelated UPDATEs while ALL new/path-edited rows stay strict!)
 -- -----------------------------------------------------------------------------
 ALTER TABLE public.seller_documents
   ADD COLUMN IF NOT EXISTS bucket_name TEXT NOT NULL DEFAULT 'verification-documents',
@@ -3382,15 +3383,7 @@ ALTER TABLE public.seller_documents
   ADD COLUMN IF NOT EXISTS legal_restricted_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS storage_object_erased_at TIMESTAMPTZ,
   ADD CONSTRAINT fk_seller_docs_facility_owner
-    FOREIGN KEY (facility_id, seller_id) REFERENCES public.seller_facilities(id, seller_id) ON DELETE RESTRICT,
-  ADD CONSTRAINT chk_seller_doc_bucket_scope CHECK (
-    (document_scope = 'identity' AND bucket_name = 'identity-documents') OR
-    (document_scope <> 'identity' AND bucket_name = 'verification-documents')
-  ) NOT VALID,
-  ADD CONSTRAINT chk_seller_doc_path_exact CHECK (
-    (document_scope = 'identity' AND storage_path ~ ('^' || seller_id::TEXT || '/' || id::TEXT || '\.(pdf|jpg|jpeg|png|webp)$')) OR
-    (document_scope <> 'identity' AND storage_path ~ ('^' || seller_id::TEXT || '/originals/seller_docs/' || id::TEXT || '\.(pdf|jpg|jpeg|png|webp)$'))
-  ) NOT VALID;
+    FOREIGN KEY (facility_id, seller_id) REFERENCES public.seller_facilities(id, seller_id) ON DELETE RESTRICT;
 
 ALTER TABLE public.lab_reports
   ADD COLUMN IF NOT EXISTS bucket_name TEXT NOT NULL DEFAULT 'verification-documents',
@@ -3408,11 +3401,7 @@ ALTER TABLE public.lab_reports
   ADD COLUMN IF NOT EXISTS legal_order_reference TEXT,
   ADD COLUMN IF NOT EXISTS legal_restricted_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS legal_restricted_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS storage_object_erased_at TIMESTAMPTZ,
-  ADD CONSTRAINT chk_lab_report_bucket CHECK (bucket_name = 'verification-documents') NOT VALID,
-  ADD CONSTRAINT chk_lab_report_path_exact CHECK (
-    storage_path ~ ('^' || seller_id::TEXT || '/originals/seller_docs/' || id::TEXT || '\.(pdf|jpg|jpeg|png|webp)$')
-  ) NOT VALID;
+  ADD COLUMN IF NOT EXISTS storage_object_erased_at TIMESTAMPTZ;
 
 ALTER TABLE public.quality_inspections
   ADD COLUMN IF NOT EXISTS facility_id UUID,
@@ -3633,9 +3622,29 @@ DROP POLICY IF EXISTS lab_reports_admin_update ON public.lab_reports;
 -- -----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.partner_assigned_to_order(p_order_id UUID)
 RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT EXISTS (
-    SELECT 1 FROM public.logistics_shipments ls
-    WHERE ls.order_id = p_order_id AND public.partner_assigned_to_shipment(ls.id)
+  SELECT auth.uid() IS NOT NULL AND EXISTS (
+    SELECT 1
+    FROM public.logistics_shipments ls
+    JOIN public.delivery_assignments da ON da.shipment_id = ls.id
+    WHERE ls.order_id = p_order_id
+      AND da.delivery_partner_id = public.current_delivery_partner_id()
+      AND da.status IN ('assigned', 'accepted', 'picked_up', 'in_transit')
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.partner_assigned_to_order_stage(p_order_id UUID, p_stage TEXT)
+RETURNS BOOLEAN LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT auth.uid() IS NOT NULL AND EXISTS (
+    SELECT 1
+    FROM public.logistics_shipments ls
+    JOIN public.delivery_assignments da ON da.shipment_id = ls.id
+    WHERE ls.order_id = p_order_id
+      AND da.delivery_partner_id = public.current_delivery_partner_id()
+      AND da.status IN ('assigned', 'accepted', 'picked_up', 'in_transit')
+      AND (
+        (da.assignment_type = 'last_mile' AND p_stage IN ('delivery_pod', 'damage')) OR
+        (da.assignment_type IN ('pickup', 'hub_transfer') AND p_stage IN ('hub_receiving', 'damage'))
+      )
   );
 $$;
 
@@ -3645,7 +3654,8 @@ CREATE OR REPLACE FUNCTION public.user_can_insert_order_evidence(
 )
 RETURNS BOOLEAN LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $$
 DECLARE
-  v_ship_order UUID; v_assign_ship UUID; v_assign_partner UUID; v_comp_order UUID;
+  v_ship_order UUID; v_assign_ship UUID; v_assign_partner UUID;
+  v_assign_type public.delivery_assignment_type; v_assign_status TEXT; v_comp_order UUID;
 BEGIN
   IF auth.uid() IS NULL THEN RETURN FALSE; END IF;
 
@@ -3655,7 +3665,8 @@ BEGIN
   END IF;
 
   IF p_assignment_id IS NOT NULL THEN
-    SELECT shipment_id, delivery_partner_id INTO v_assign_ship, v_assign_partner
+    SELECT shipment_id, delivery_partner_id, assignment_type, status
+      INTO v_assign_ship, v_assign_partner, v_assign_type, v_assign_status
       FROM public.delivery_assignments WHERE id = p_assignment_id;
     IF NOT FOUND THEN RETURN FALSE; END IF;
     IF p_shipment_id IS NOT NULL AND v_assign_ship <> p_shipment_id THEN RETURN FALSE; END IF;
@@ -3675,13 +3686,17 @@ BEGIN
   IF public.customer_owns_order(p_order_id) AND p_stage IN ('complaint', 'return_refund', 'damage') THEN RETURN TRUE; END IF;
   IF v_assign_partner IS NOT NULL
      AND v_assign_partner = public.current_delivery_partner_id()
-     AND p_stage IN ('hub_receiving', 'delivery_pod', 'damage') THEN RETURN TRUE; END IF;
+     AND v_assign_status IN ('assigned', 'accepted', 'picked_up', 'in_transit')
+     AND (
+       (v_assign_type = 'last_mile' AND p_stage IN ('delivery_pod', 'damage')) OR
+       (v_assign_type IN ('pickup', 'hub_transfer') AND p_stage IN ('hub_receiving', 'damage'))
+     ) THEN RETURN TRUE; END IF;
 
   RETURN FALSE;
 END;
 $$;
 
--- Live revalidation of BOTH disclosure copy AND source record on every signed-URL request (Safeguard #4)
+-- Live revalidation of disclosure copy, source record, ownership & scope on every signed-URL request
 CREATE OR REPLACE FUNCTION public.check_disclosure_deliverability(p_disclosure_id UUID)
 RETURNS JSONB LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public AS $$
 DECLARE
@@ -3690,6 +3705,11 @@ DECLARE
   v_lab public.lab_reports%ROWTYPE;
   v_insp public.quality_inspections%ROWTYPE;
   v_med public.seller_media%ROWTYPE;
+  v_prod_seller UUID;
+  v_batch_prod UUID;
+  v_batch_seller UUID;
+  v_fac_type TEXT;
+  v_fac_active BOOLEAN;
   v_is_expired BOOLEAN := FALSE;
 BEGIN
   SELECT * INTO d FROM public.customer_disclosures WHERE id = p_disclosure_id;
@@ -3707,10 +3727,34 @@ BEGIN
     v_is_expired := TRUE;
   END IF;
 
+  -- Verify linked product/batch/facility ownership still matches declared seller
+  IF d.product_id IS NOT NULL THEN
+    SELECT seller_id INTO v_prod_seller FROM public.products WHERE id = d.product_id;
+    IF NOT FOUND OR v_prod_seller <> d.seller_id THEN
+      RETURN jsonb_build_object('deliverable', FALSE, 'reason', 'product_ownership_mismatch');
+    END IF;
+  END IF;
+  IF d.batch_id IS NOT NULL THEN
+    SELECT product_id, seller_id INTO v_batch_prod, v_batch_seller FROM public.product_batches WHERE id = d.batch_id;
+    IF NOT FOUND OR v_batch_seller <> d.seller_id OR (d.product_id IS NOT NULL AND v_batch_prod <> d.product_id) THEN
+      RETURN jsonb_build_object('deliverable', FALSE, 'reason', 'batch_ownership_mismatch');
+    END IF;
+  END IF;
+  IF d.facility_id IS NOT NULL THEN
+    SELECT facility_type, is_active INTO v_fac_type, v_fac_active
+      FROM public.seller_facilities WHERE id = d.facility_id AND seller_id = d.seller_id;
+    IF NOT FOUND OR v_fac_active <> TRUE THEN
+      RETURN jsonb_build_object('deliverable', FALSE, 'reason', 'facility_ownership_or_status_invalid');
+    END IF;
+  END IF;
+
   IF d.source_table = 'seller_documents' THEN
     SELECT * INTO v_doc FROM public.seller_documents WHERE id = d.source_id;
     IF NOT FOUND OR v_doc.seller_id <> d.seller_id
        OR v_doc.document_scope IN ('identity', 'private_legal')
+       OR (d.facility_id IS NOT NULL AND v_doc.facility_id IS DISTINCT FROM d.facility_id)
+       OR (d.source_scope = 'seller_premises_fssai' AND (v_doc.document_type <> 'fssai_license' OR v_doc.facility_id IS NULL))
+       OR (d.source_scope = 'organic_cert_scope' AND (v_doc.certification_scope IS NULL OR length(trim(v_doc.certification_scope)) = 0))
        OR v_doc.status NOT IN ('approved', 'expired')
        OR v_doc.scan_status <> 'clean'
        OR v_doc.legal_restriction_status <> 'none'
@@ -3723,6 +3767,8 @@ BEGIN
   ELSIF d.source_table = 'lab_reports' THEN
     SELECT * INTO v_lab FROM public.lab_reports WHERE id = d.source_id;
     IF NOT FOUND OR v_lab.seller_id <> d.seller_id
+       OR v_lab.product_id IS DISTINCT FROM d.product_id
+       OR (d.source_scope = 'batch_lab_report' AND v_lab.batch_id IS DISTINCT FROM d.batch_id)
        OR v_lab.status NOT IN ('approved', 'expired')
        OR v_lab.scan_status <> 'clean'
        OR v_lab.legal_restriction_status <> 'none'
@@ -3735,6 +3781,8 @@ BEGIN
   ELSIF d.source_table = 'quality_inspections' THEN
     SELECT * INTO v_insp FROM public.quality_inspections WHERE id = d.source_id;
     IF NOT FOUND OR v_insp.seller_id <> d.seller_id
+       OR v_insp.facility_id IS DISTINCT FROM d.facility_id
+       OR (d.source_scope = 'farm_inspection' AND v_fac_type IS DISTINCT FROM 'farm')
        OR v_insp.result <> 'passed'
        OR v_insp.legal_restriction_status <> 'none'
        OR v_insp.storage_object_erased_at IS NOT NULL THEN
@@ -3746,6 +3794,7 @@ BEGIN
   ELSIF d.source_table = 'seller_media' THEN
     SELECT * INTO v_med FROM public.seller_media WHERE id = d.source_id;
     IF NOT FOUND OR v_med.seller_id <> d.seller_id
+       OR (d.facility_id IS NOT NULL AND v_med.facility_id IS DISTINCT FROM d.facility_id)
        OR v_med.review_status <> 'approved'
        OR v_med.scan_status <> 'clean'
        OR v_med.is_public_disclosable <> TRUE
@@ -3765,10 +3814,97 @@ BEGIN
 END;
 $$;
 
+-- Safe public projection RPC — NEVER exposes disclosure_path, source_id, checksums,
+-- reviewer UUIDs, revocation reasons, or legal restriction metadata!
+CREATE OR REPLACE FUNCTION public.get_public_customer_disclosures(
+  p_product_id UUID DEFAULT NULL,
+  p_seller_id UUID DEFAULT NULL
+)
+RETURNS TABLE (
+  id UUID,
+  source_scope public.disclosure_source_scope,
+  seller_id UUID,
+  product_id UUID,
+  batch_id UUID,
+  facility_id UUID,
+  display_title TEXT,
+  document_type TEXT,
+  issuing_authority TEXT,
+  safe_reference_number TEXT,
+  scope_disclaimer TEXT,
+  issue_date DATE,
+  testing_date DATE,
+  expiry_date DATE,
+  display_status TEXT,
+  version INTEGER,
+  published_at TIMESTAMPTZ
+)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT
+    d.id, d.source_scope, d.seller_id, d.product_id, d.batch_id, d.facility_id,
+    d.display_title, d.document_type, d.issuing_authority, d.safe_reference_number,
+    d.scope_disclaimer, d.issue_date, d.testing_date, d.expiry_date,
+    (chk.res->>'display_status')::TEXT AS display_status,
+    d.version, d.published_at
+  FROM public.customer_disclosures d
+  CROSS JOIN LATERAL (SELECT public.check_disclosure_deliverability(d.id) AS res) chk
+  WHERE (chk.res->>'deliverable')::BOOLEAN = TRUE
+    AND (p_product_id IS NULL OR d.product_id = p_product_id)
+    AND (p_seller_id IS NULL OR d.seller_id = p_seller_id)
+  ORDER BY d.published_at DESC NULLS LAST, d.created_at DESC;
+$$;
+
 -- -----------------------------------------------------------------------------
 -- 8. Triggers: Order Evidence Integrity, Disclosure Validation, Auto-Revocation,
 --    Column Guards & Hard-Delete Blockers
 -- -----------------------------------------------------------------------------
+-- Trigger-based canonical path validators (allows unrelated UPDATEs on legacy rows!)
+CREATE OR REPLACE FUNCTION public.validate_seller_document_path()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF TG_OP = 'INSERT'
+     OR NEW.storage_path IS DISTINCT FROM OLD.storage_path
+     OR NEW.bucket_name IS DISTINCT FROM OLD.bucket_name
+     OR NEW.document_scope IS DISTINCT FROM OLD.document_scope
+     OR NEW.seller_id IS DISTINCT FROM OLD.seller_id THEN
+    IF NEW.document_scope = 'identity' THEN
+      IF NEW.bucket_name <> 'identity-documents'
+         OR NEW.storage_path !~ ('^' || NEW.seller_id::TEXT || '/' || NEW.id::TEXT || '\.(pdf|jpg|jpeg|png|webp)$') THEN
+        RAISE EXCEPTION 'Identity documents must use identity-documents/<seller_id>/<doc_id>.<ext>.';
+      END IF;
+    ELSE
+      IF NEW.bucket_name <> 'verification-documents'
+         OR NEW.storage_path !~ ('^' || NEW.seller_id::TEXT || '/originals/seller_docs/' || NEW.id::TEXT || '\.(pdf|jpg|jpeg|png|webp)$') THEN
+        RAISE EXCEPTION 'Non-identity documents must use verification-documents/<seller_id>/originals/seller_docs/<doc_id>.<ext>.';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_seller_documents_validate_path
+  BEFORE INSERT OR UPDATE ON public.seller_documents
+  FOR EACH ROW EXECUTE FUNCTION public.validate_seller_document_path();
+
+CREATE OR REPLACE FUNCTION public.validate_lab_report_path()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF TG_OP = 'INSERT'
+     OR NEW.storage_path IS DISTINCT FROM OLD.storage_path
+     OR NEW.bucket_name IS DISTINCT FROM OLD.bucket_name
+     OR NEW.seller_id IS DISTINCT FROM OLD.seller_id THEN
+    IF NEW.bucket_name <> 'verification-documents'
+       OR NEW.storage_path !~ ('^' || NEW.seller_id::TEXT || '/originals/seller_docs/' || NEW.id::TEXT || '\.(pdf|jpg|jpeg|png|webp)$') THEN
+      RAISE EXCEPTION 'Lab reports must use verification-documents/<seller_id>/originals/seller_docs/<report_id>.<ext>.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_lab_reports_validate_path
+  BEFORE INSERT OR UPDATE ON public.lab_reports
+  FOR EACH ROW EXECUTE FUNCTION public.validate_lab_report_path();
+
 CREATE OR REPLACE FUNCTION public.validate_order_evidence_integrity()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE v_ship_order UUID; v_assign_ship UUID; v_comp_order UUID;
@@ -3788,7 +3924,10 @@ BEGIN
     SELECT order_id INTO v_comp_order FROM public.complaints WHERE id = NEW.complaint_id;
     IF NOT FOUND OR (v_comp_order IS NOT NULL AND v_comp_order <> NEW.order_id) THEN RAISE EXCEPTION 'complaint_id does not match order_id.'; END IF;
   END IF;
-  IF auth.uid() IS NOT NULL AND NOT public.is_admin() THEN
+  IF auth.uid() IS NOT NULL AND NOT (
+    public.has_role('super_admin') OR public.has_role('admin')
+    OR public.has_role('ops_manager') OR public.has_role('hub_manager')
+  ) THEN
     NEW.scan_status := 'pending';
     NEW.customer_visible := FALSE;
   END IF;
@@ -3805,7 +3944,28 @@ DECLARE
   v_insp public.quality_inspections%ROWTYPE;
   v_media public.seller_media%ROWTYPE;
   v_fac_type TEXT;
+  v_fac_active BOOLEAN;
+  v_prod_seller UUID;
+  v_batch_prod UUID;
+  v_batch_seller UUID;
 BEGIN
+  IF NEW.product_id IS NOT NULL THEN
+    SELECT seller_id INTO v_prod_seller FROM public.products WHERE id = NEW.product_id;
+    IF NOT FOUND OR v_prod_seller <> NEW.seller_id THEN RAISE EXCEPTION 'product_id does not belong to seller_id.'; END IF;
+  END IF;
+  IF NEW.batch_id IS NOT NULL THEN
+    SELECT product_id, seller_id INTO v_batch_prod, v_batch_seller FROM public.product_batches WHERE id = NEW.batch_id;
+    IF NOT FOUND OR v_batch_seller <> NEW.seller_id OR (NEW.product_id IS NOT NULL AND v_batch_prod <> NEW.product_id) THEN
+      RAISE EXCEPTION 'batch_id does not belong to declared seller_id/product_id.';
+    END IF;
+  END IF;
+  IF NEW.facility_id IS NOT NULL THEN
+    SELECT facility_type, is_active INTO v_fac_type, v_fac_active
+      FROM public.seller_facilities WHERE id = NEW.facility_id AND seller_id = NEW.seller_id;
+    IF NOT FOUND THEN RAISE EXCEPTION 'facility_id does not belong to seller_id.'; END IF;
+    IF NEW.status = 'published' AND v_fac_active <> TRUE THEN RAISE EXCEPTION 'Cannot publish disclosure for an inactive facility.'; END IF;
+  END IF;
+
   IF NEW.source_table = 'seller_documents' THEN
     SELECT * INTO v_doc FROM public.seller_documents WHERE id = NEW.source_id;
     IF NOT FOUND THEN RAISE EXCEPTION 'Source seller_document % not found.', NEW.source_id; END IF;
@@ -3874,20 +4034,45 @@ CREATE OR REPLACE FUNCTION public.auto_sync_disclosure_on_source_change()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE v_invalid BOOLEAN := FALSE; v_reason TEXT; v_target public.disclosure_status := 'revoked';
 BEGIN
-  IF TG_TABLE_NAME IN ('seller_documents', 'lab_reports') THEN
-    IF NEW.status IN ('rejected', 'revoked') OR NEW.scan_status <> 'clean' OR NEW.legal_restriction_status <> 'none' THEN
-      v_invalid := TRUE; v_reason := 'Source invalidated (status/scan/legal restriction).';
+  IF TG_TABLE_NAME = 'seller_documents' THEN
+    IF NEW.seller_id IS DISTINCT FROM OLD.seller_id
+       OR NEW.facility_id IS DISTINCT FROM OLD.facility_id
+       OR NEW.document_type IS DISTINCT FROM OLD.document_type
+       OR NEW.document_scope IS DISTINCT FROM OLD.document_scope
+       OR NEW.certification_scope IS DISTINCT FROM OLD.certification_scope
+       OR NEW.status IN ('rejected', 'revoked')
+       OR NEW.scan_status <> 'clean'
+       OR NEW.legal_restriction_status <> 'none' THEN
+      v_invalid := TRUE; v_reason := 'Source document status, ownership, scope, scan, or legal status changed.';
+    ELSIF NEW.status = 'expired' OR (NEW.expires_at IS NOT NULL AND NEW.expires_at < CURRENT_DATE) THEN
+      v_invalid := TRUE; v_target := 'expired'; v_reason := 'Source expired.';
+    END IF;
+  ELSIF TG_TABLE_NAME = 'lab_reports' THEN
+    IF NEW.seller_id IS DISTINCT FROM OLD.seller_id
+       OR NEW.product_id IS DISTINCT FROM OLD.product_id
+       OR NEW.batch_id IS DISTINCT FROM OLD.batch_id
+       OR NEW.status IN ('rejected', 'revoked')
+       OR NEW.scan_status <> 'clean'
+       OR NEW.legal_restriction_status <> 'none' THEN
+      v_invalid := TRUE; v_reason := 'Source lab report status, ownership, scope, scan, or legal status changed.';
     ELSIF NEW.status = 'expired' OR (NEW.expires_at IS NOT NULL AND NEW.expires_at < CURRENT_DATE) THEN
       v_invalid := TRUE; v_target := 'expired'; v_reason := 'Source expired.';
     END IF;
   ELSIF TG_TABLE_NAME = 'quality_inspections' THEN
-    IF NEW.result = 'failed' OR NEW.legal_restriction_status <> 'none' THEN
-      v_invalid := TRUE; v_reason := 'Source inspection failed or restricted.';
+    IF NEW.seller_id IS DISTINCT FROM OLD.seller_id
+       OR NEW.facility_id IS DISTINCT FROM OLD.facility_id
+       OR NEW.result = 'failed'
+       OR NEW.legal_restriction_status <> 'none' THEN
+      v_invalid := TRUE; v_reason := 'Source inspection ownership, facility, result, or legal status changed.';
     END IF;
   ELSIF TG_TABLE_NAME = 'seller_media' THEN
-    IF NEW.review_status IN ('rejected', 'revoked') OR NEW.scan_status <> 'clean'
-       OR NEW.is_public_disclosable = FALSE OR NEW.legal_restriction_status <> 'none' THEN
-      v_invalid := TRUE; v_reason := 'Source seller_media withdrawn, failed scan, or restricted.';
+    IF NEW.seller_id IS DISTINCT FROM OLD.seller_id
+       OR NEW.facility_id IS DISTINCT FROM OLD.facility_id
+       OR NEW.review_status IN ('rejected', 'revoked')
+       OR NEW.scan_status <> 'clean'
+       OR NEW.is_public_disclosable = FALSE
+       OR NEW.legal_restriction_status <> 'none' THEN
+      v_invalid := TRUE; v_reason := 'Source seller_media ownership, facility, disclosability, scan, or legal status changed.';
     END IF;
   END IF;
   IF v_invalid THEN
@@ -3904,6 +4089,36 @@ CREATE TRIGGER trg_seller_docs_sync_disc AFTER UPDATE ON public.seller_documents
 CREATE TRIGGER trg_lab_reports_sync_disc AFTER UPDATE ON public.lab_reports FOR EACH ROW EXECUTE FUNCTION public.auto_sync_disclosure_on_source_change();
 CREATE TRIGGER trg_inspections_sync_disc AFTER UPDATE ON public.quality_inspections FOR EACH ROW EXECUTE FUNCTION public.auto_sync_disclosure_on_source_change();
 CREATE TRIGGER trg_seller_media_sync_disc AFTER UPDATE ON public.seller_media FOR EACH ROW EXECUTE FUNCTION public.auto_sync_disclosure_on_source_change();
+
+CREATE OR REPLACE FUNCTION public.auto_sync_disclosure_on_entity_change()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'products' AND NEW.seller_id IS DISTINCT FROM OLD.seller_id THEN
+    UPDATE public.customer_disclosures
+       SET status = 'revoked', revoked_at = COALESCE(revoked_at, NOW()),
+           revocation_reason = COALESCE(revocation_reason, 'Linked product ownership changed.')
+     WHERE product_id = NEW.id AND status IN ('approved', 'published');
+  ELSIF TG_TABLE_NAME = 'product_batches'
+        AND (NEW.seller_id IS DISTINCT FROM OLD.seller_id OR NEW.product_id IS DISTINCT FROM OLD.product_id) THEN
+    UPDATE public.customer_disclosures
+       SET status = 'revoked', revoked_at = COALESCE(revoked_at, NOW()),
+           revocation_reason = COALESCE(revocation_reason, 'Linked batch ownership or product changed.')
+     WHERE batch_id = NEW.id AND status IN ('approved', 'published');
+  ELSIF TG_TABLE_NAME = 'seller_facilities'
+        AND (NEW.seller_id IS DISTINCT FROM OLD.seller_id
+             OR NEW.facility_type IS DISTINCT FROM OLD.facility_type
+             OR NEW.is_active IS DISTINCT FROM OLD.is_active) THEN
+    UPDATE public.customer_disclosures
+       SET status = 'revoked', revoked_at = COALESCE(revoked_at, NOW()),
+           revocation_reason = COALESCE(revocation_reason, 'Linked facility ownership, type, or active status changed.')
+     WHERE facility_id = NEW.id AND status IN ('approved', 'published');
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_products_sync_disc AFTER UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION public.auto_sync_disclosure_on_entity_change();
+CREATE TRIGGER trg_batches_sync_disc AFTER UPDATE ON public.product_batches FOR EACH ROW EXECUTE FUNCTION public.auto_sync_disclosure_on_entity_change();
+CREATE TRIGGER trg_facilities_sync_disc AFTER UPDATE ON public.seller_facilities FOR EACH ROW EXECUTE FUNCTION public.auto_sync_disclosure_on_entity_change();
 
 CREATE OR REPLACE FUNCTION public.guard_seller_document_columns()
 RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
@@ -3923,6 +4138,9 @@ BEGIN
 END;
 $$;
 
+-- Drop duplicate 00009 trigger before attaching the upgraded single guard trigger
+DROP TRIGGER IF EXISTS trg_seller_documents_guard_privileged ON public.seller_documents;
+DROP TRIGGER IF EXISTS trg_seller_documents_guard ON public.seller_documents;
 CREATE TRIGGER trg_seller_documents_guard BEFORE INSERT OR UPDATE ON public.seller_documents FOR EACH ROW EXECUTE FUNCTION public.guard_seller_document_columns();
 
 CREATE OR REPLACE FUNCTION public.guard_seller_media_columns()
@@ -4099,7 +4317,8 @@ BEGIN
     GET DIAGNOSTICS v_rows = ROW_COUNT;
   ELSIF p_table = 'lab_reports' THEN
     UPDATE public.lab_reports
-       SET sample_id_label = NULL, review_notes = NULL, legal_restriction_status = 'erased_legal_order',
+       SET sample_id_label = NULL, review_notes = NULL, tested_parameters = '{}'::jsonb,
+           legal_restriction_status = 'erased_legal_order',
            legal_order_reference = trim(p_order_ref), legal_restriction_reason = trim(p_reason),
            legal_restricted_by = auth.uid(), legal_restricted_at = NOW(), archived_at = COALESCE(archived_at, NOW())
      WHERE id = p_id RETURNING bucket_name, storage_path INTO v_bucket, v_path;
@@ -4107,7 +4326,8 @@ BEGIN
   ELSIF p_table = 'quality_inspections' THEN
     SELECT evidence_paths INTO v_paths FROM public.quality_inspections WHERE id = p_id;
     UPDATE public.quality_inspections
-       SET inspection_notes = NULL, evidence_paths = '{}', legal_restriction_status = 'erased_legal_order',
+       SET inspection_notes = NULL, checklist_json = '{}'::jsonb, evidence_paths = '{}',
+           legal_restriction_status = 'erased_legal_order',
            legal_order_reference = trim(p_order_ref), legal_restriction_reason = trim(p_reason),
            legal_restricted_by = auth.uid(), legal_restricted_at = NOW()
      WHERE id = p_id;
@@ -4119,6 +4339,18 @@ BEGIN
            legal_restricted_by = auth.uid(), legal_restricted_at = NOW(), archived_at = COALESCE(archived_at, NOW())
      WHERE id = p_id RETURNING bucket_name, storage_path, thumbnail_path INTO v_bucket, v_path, v_thumb;
     GET DIAGNOSTICS v_rows = ROW_COUNT;
+  ELSIF p_table = 'customer_disclosures' THEN
+    UPDATE public.customer_disclosures
+       SET status = 'revoked', display_title = 'Removed under legal order',
+           issuing_authority = NULL, safe_reference_number = NULL,
+           legal_restriction_status = 'erased_legal_order',
+           legal_order_reference = trim(p_order_ref), legal_restriction_reason = trim(p_reason),
+           legal_restricted_by = auth.uid(), legal_restricted_at = NOW(),
+           revoked_by = auth.uid(), revoked_at = NOW(),
+           revocation_reason = 'Legal erasure order: ' || trim(p_order_ref),
+           archived_at = COALESCE(archived_at, NOW())
+     WHERE id = p_id RETURNING disclosure_bucket, disclosure_path INTO v_bucket, v_path;
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
   ELSE
     RAISE EXCEPTION 'Unsupported table: %', p_table;
   END IF;
@@ -4127,44 +4359,78 @@ BEGIN
     RETURN jsonb_build_object('found', FALSE, 'db_pii_erased', FALSE, 'table', p_table, 'id', p_id);
   END IF;
 
-  -- Queue original object
-  IF v_bucket IS NOT NULL AND v_path IS NOT NULL THEN
+  -- Queue original object (deduplicated)
+  IF v_bucket IS NOT NULL AND v_path IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM public.background_jobs
+       WHERE job_type = 'storage_legal_erase'
+         AND payload_json->>'bucket' = v_bucket
+         AND payload_json->>'path' = v_path
+         AND status IN ('queued', 'running', 'succeeded')
+     ) THEN
     INSERT INTO public.background_jobs (job_type, payload_json)
     VALUES ('storage_legal_erase', jsonb_build_object('table', p_table, 'id', p_id, 'bucket', v_bucket, 'path', v_path, 'order_ref', trim(p_order_ref)));
     v_queued := v_queued + 1;
   END IF;
 
-  -- Queue thumbnail object if present
-  IF v_bucket IS NOT NULL AND v_thumb IS NOT NULL THEN
+  -- Queue thumbnail object if present (deduplicated)
+  IF v_bucket IS NOT NULL AND v_thumb IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1 FROM public.background_jobs
+       WHERE job_type = 'storage_legal_erase'
+         AND payload_json->>'bucket' = v_bucket
+         AND payload_json->>'path' = v_thumb
+         AND status IN ('queued', 'running', 'succeeded')
+     ) THEN
     INSERT INTO public.background_jobs (job_type, payload_json)
     VALUES ('storage_legal_erase', jsonb_build_object('table', p_table, 'id', p_id, 'bucket', v_bucket, 'path', v_thumb, 'order_ref', trim(p_order_ref)));
     v_queued := v_queued + 1;
   END IF;
 
-  -- Queue inspection evidence_paths objects if present
+  -- Queue inspection evidence_paths objects if present (deduplicated)
   IF array_length(v_paths, 1) IS NOT NULL THEN
     FOREACH v_extra IN ARRAY v_paths LOOP
-      INSERT INTO public.background_jobs (job_type, payload_json)
-      VALUES ('storage_legal_erase', jsonb_build_object('table', p_table, 'id', p_id, 'bucket', 'verification-documents', 'path', v_extra, 'order_ref', trim(p_order_ref)));
-      v_queued := v_queued + 1;
+      IF v_extra IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.background_jobs
+        WHERE job_type = 'storage_legal_erase'
+          AND payload_json->>'bucket' = 'verification-documents'
+          AND payload_json->>'path' = v_extra
+          AND status IN ('queued', 'running', 'succeeded')
+      ) THEN
+        INSERT INTO public.background_jobs (job_type, payload_json)
+        VALUES ('storage_legal_erase', jsonb_build_object('table', p_table, 'id', p_id, 'bucket', 'verification-documents', 'path', v_extra, 'order_ref', trim(p_order_ref)));
+        v_queued := v_queued + 1;
+      END IF;
     END LOOP;
   END IF;
 
-  -- Revoke & queue EVERY linked customer disclosure copy
-  FOR v_disc IN
-    SELECT id, disclosure_bucket, disclosure_path FROM public.customer_disclosures
-     WHERE source_table = p_table AND source_id = p_id
-  LOOP
-    UPDATE public.customer_disclosures
-       SET status = 'revoked', safe_reference_number = NULL, legal_restriction_status = 'erased_legal_order',
-           legal_order_reference = trim(p_order_ref), revoked_by = auth.uid(), revoked_at = NOW(),
-           revocation_reason = 'Legal erasure order: ' || trim(p_order_ref)
-     WHERE id = v_disc.id;
+  -- Revoke & queue EVERY linked customer disclosure copy (skip when p_table='customer_disclosures')
+  IF p_table <> 'customer_disclosures' THEN
+    FOR v_disc IN
+      SELECT id, disclosure_bucket, disclosure_path FROM public.customer_disclosures
+       WHERE source_table = p_table AND source_id = p_id
+    LOOP
+      UPDATE public.customer_disclosures
+         SET status = 'revoked', display_title = 'Removed under legal order',
+             issuing_authority = NULL, safe_reference_number = NULL,
+             legal_restriction_status = 'erased_legal_order',
+             legal_order_reference = trim(p_order_ref), revoked_by = auth.uid(), revoked_at = NOW(),
+             revocation_reason = 'Legal erasure order: ' || trim(p_order_ref)
+       WHERE id = v_disc.id;
 
-    INSERT INTO public.background_jobs (job_type, payload_json)
-    VALUES ('storage_legal_erase', jsonb_build_object('table', 'customer_disclosures', 'id', v_disc.id, 'bucket', v_disc.disclosure_bucket, 'path', v_disc.disclosure_path, 'order_ref', trim(p_order_ref)));
-    v_queued := v_queued + 1;
-  END LOOP;
+      IF NOT EXISTS (
+        SELECT 1 FROM public.background_jobs
+        WHERE job_type = 'storage_legal_erase'
+          AND payload_json->>'bucket' = v_disc.disclosure_bucket
+          AND payload_json->>'path' = v_disc.disclosure_path
+          AND status IN ('queued', 'running', 'succeeded')
+      ) THEN
+        INSERT INTO public.background_jobs (job_type, payload_json)
+        VALUES ('storage_legal_erase', jsonb_build_object('table', 'customer_disclosures', 'id', v_disc.id, 'bucket', v_disc.disclosure_bucket, 'path', v_disc.disclosure_path, 'order_ref', trim(p_order_ref)));
+        v_queued := v_queued + 1;
+      END IF;
+    END LOOP;
+  END IF;
 
   INSERT INTO public.audit_logs (actor_user_id, action, entity_table, entity_id, after_state)
   VALUES (auth.uid(), 'LEGAL_ERASURE_DB_COMPLETE_STORAGE_QUEUED', p_table, p_id::TEXT,
@@ -4193,9 +4459,13 @@ CREATE TRIGGER trg_order_evidence_no_delete BEFORE DELETE ON public.order_eviden
 -- 10. Executable Storage & Table RLS Policies (Safeguard #6: Complete SQL)
 -- -----------------------------------------------------------------------------
 
--- Legacy inventory table (admin read only; no client deletes/writes)
+-- Legacy inventory table (explicit compliance/ops/finance read only; no client deletes/writes)
 CREATE POLICY legacy_inventory_admin_read ON public.legacy_storage_inventory
-  FOR SELECT USING (public.is_admin());
+  FOR SELECT USING (
+    public.has_role('super_admin') OR public.has_role('admin')
+    OR public.has_role('ops_manager') OR public.has_role('finance_manager')
+    OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer')
+  );
 
 -- Strict read-only legacy preservation policies (ONLY objects snapshotted in legacy_storage_inventory; ZERO uploads!)
 CREATE POLICY storage_legacy_kyc_readonly ON storage.objects
@@ -4222,7 +4492,12 @@ CREATE POLICY storage_legacy_pod_readonly ON storage.objects
     AND EXISTS (
       SELECT 1 FROM public.legacy_storage_inventory l
       WHERE l.bucket_id = 'proof-of-delivery' AND l.object_name = name
-        AND (l.owner_partner_id = public.current_delivery_partner_id() OR public.is_admin())
+        AND (
+          l.owner_partner_id = public.current_delivery_partner_id()
+          OR public.has_role('super_admin') OR public.has_role('admin')
+          OR public.has_role('ops_manager') OR public.has_role('hub_manager')
+          OR public.has_role('support_agent')
+        )
     )
   );
 
@@ -4257,7 +4532,9 @@ CREATE POLICY storage_seller_media_read ON storage.objects
     bucket_id = 'seller-media'
     AND (
       (storage.foldername(name))[1] = public.current_seller_id()::TEXT
-      OR public.is_admin()
+      OR public.has_role('super_admin') OR public.has_role('admin')
+      OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer')
+      OR public.has_role('ops_manager')
     )
   );
 
@@ -4313,7 +4590,7 @@ CREATE POLICY storage_order_evidence_insert ON storage.objects
       OR (public.has_role('support_agent') AND (storage.foldername(name))[2] IN ('complaint', 'return_refund', 'damage'))
       OR (public.seller_has_order(((storage.foldername(name))[1])::UUID) AND (storage.foldername(name))[2] IN ('packing', 'dispatch', 'damage'))
       OR (public.customer_owns_order(((storage.foldername(name))[1])::UUID) AND (storage.foldername(name))[2] IN ('complaint', 'return_refund', 'damage'))
-      OR (public.partner_assigned_to_order(((storage.foldername(name))[1])::UUID) AND (storage.foldername(name))[2] IN ('hub_receiving', 'delivery_pod', 'damage'))
+      OR public.partner_assigned_to_order_stage(((storage.foldername(name))[1])::UUID, (storage.foldername(name))[2])
     )
   );
 CREATE POLICY storage_order_evidence_read ON storage.objects
@@ -4344,8 +4621,16 @@ CREATE POLICY storage_order_evidence_read ON storage.objects
 -- Table policies
 CREATE POLICY seller_documents_select ON public.seller_documents
   FOR SELECT USING (
-    (document_scope = 'identity' AND (seller_id = public.current_seller_id() OR public.has_role('super_admin') OR public.has_role('admin') OR public.has_role('finance_manager')))
-    OR (document_scope <> 'identity' AND (seller_id = public.current_seller_id() OR public.is_admin()))
+    (document_scope = 'identity' AND (
+      seller_id = public.current_seller_id()
+      OR public.has_role('super_admin') OR public.has_role('admin') OR public.has_role('finance_manager')
+    ))
+    OR (document_scope <> 'identity' AND (
+      seller_id = public.current_seller_id()
+      OR public.has_role('super_admin') OR public.has_role('admin')
+      OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer')
+      OR public.has_role('ops_manager')
+    ))
   );
 CREATE POLICY seller_documents_insert ON public.seller_documents
   FOR INSERT WITH CHECK (seller_id = public.current_seller_id() OR public.has_role('super_admin') OR public.has_role('admin'));
@@ -4368,7 +4653,9 @@ CREATE POLICY product_images_read ON public.product_images
           (p.is_active = TRUE AND p.approval_status = 'approved'
             AND review_status = 'approved' AND scan_status = 'clean' AND published_path IS NOT NULL)
           OR p.seller_id = public.current_seller_id()
-          OR public.is_admin()
+          OR public.has_role('super_admin') OR public.has_role('admin')
+          OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer')
+          OR public.has_role('ops_manager')
         )
     )
   );
@@ -4398,13 +4685,23 @@ CREATE POLICY lab_reports_admin_update ON public.lab_reports
   WITH CHECK (public.has_role('super_admin') OR public.has_role('admin') OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer'));
 
 CREATE POLICY seller_facilities_read ON public.seller_facilities
-  FOR SELECT USING (seller_id = public.current_seller_id() OR public.is_admin());
+  FOR SELECT USING (
+    seller_id = public.current_seller_id()
+    OR public.has_role('super_admin') OR public.has_role('admin')
+    OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer')
+    OR public.has_role('ops_manager') OR public.has_role('hub_manager')
+  );
 CREATE POLICY seller_facilities_manage ON public.seller_facilities
   FOR ALL USING (seller_id = public.current_seller_id() OR public.has_role('super_admin') OR public.has_role('admin'))
   WITH CHECK (seller_id = public.current_seller_id() OR public.has_role('super_admin') OR public.has_role('admin'));
 
 CREATE POLICY seller_media_select ON public.seller_media
-  FOR SELECT USING (seller_id = public.current_seller_id() OR public.is_admin());
+  FOR SELECT USING (
+    seller_id = public.current_seller_id()
+    OR public.has_role('super_admin') OR public.has_role('admin')
+    OR public.has_role('quality_inspector') OR public.has_role('verification_reviewer')
+    OR public.has_role('ops_manager')
+  );
 CREATE POLICY seller_media_insert ON public.seller_media
   FOR INSERT WITH CHECK (seller_id = public.current_seller_id() OR public.has_role('super_admin') OR public.has_role('admin'));
 CREATE POLICY seller_media_update ON public.seller_media
@@ -4439,12 +4736,14 @@ CREATE POLICY order_evidence_insert ON public.order_evidence
     AND public.user_can_insert_order_evidence(order_id, shipment_id, assignment_id, complaint_id, stage)
   );
 
-CREATE POLICY customer_disclosures_public_read ON public.customer_disclosures
+-- Raw customer_disclosures table locked to owning seller + authorized staff.
+-- Public/customer callers MUST use public.get_public_customer_disclosures() RPC!
+CREATE POLICY customer_disclosures_staff_and_owner_read ON public.customer_disclosures
   FOR SELECT USING (
-    (status IN ('published', 'expired', 'historical')
-      AND scan_status = 'clean' AND redaction_confirmed = TRUE AND legal_restriction_status = 'none')
-    OR seller_id = public.current_seller_id()
-    OR public.is_admin()
+    seller_id = public.current_seller_id()
+    OR public.has_role('super_admin') OR public.has_role('admin')
+    OR public.has_role('verification_reviewer') OR public.has_role('quality_inspector')
+    OR public.has_role('support_agent')
   );
 CREATE POLICY customer_disclosures_admin_write ON public.customer_disclosures
   FOR ALL USING (public.has_role('super_admin') OR public.has_role('admin') OR public.has_role('verification_reviewer'))
@@ -4453,24 +4752,37 @@ CREATE POLICY customer_disclosures_admin_write ON public.customer_disclosures
 -- -----------------------------------------------------------------------------
 -- 11. Triggers & Execute Privileges
 -- -----------------------------------------------------------------------------
+REVOKE ALL ON FUNCTION public.validate_seller_document_path() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.validate_lab_report_path() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.validate_order_evidence_integrity() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.validate_customer_disclosure_source() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.auto_sync_disclosure_on_source_change() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.auto_sync_disclosure_on_entity_change() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.guard_seller_document_columns() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.guard_seller_media_columns() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.guard_lab_report_columns() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.guard_product_image_columns() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.prevent_evidence_hard_delete() FROM PUBLIC, anon, authenticated;
 
-REVOKE ALL ON FUNCTION public.check_disclosure_deliverability(UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.check_disclosure_deliverability(UUID) TO authenticated, service_role;
+-- check_disclosure_deliverability returns internal bucket/path -> service_role ONLY!
+REVOKE ALL ON FUNCTION public.check_disclosure_deliverability(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.check_disclosure_deliverability(UUID) TO service_role;
+
+-- Safe public disclosure listing RPC (no internal paths, source IDs, or legal notes)
+REVOKE ALL ON FUNCTION public.get_public_customer_disclosures(UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_public_customer_disclosures(UUID, UUID) TO anon, authenticated, service_role;
+
 REVOKE ALL ON FUNCTION public.legal_restrict_evidence(TEXT, UUID, TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.legal_restrict_evidence(TEXT, UUID, TEXT, TEXT) TO authenticated, service_role;
 REVOKE ALL ON FUNCTION public.legal_restore_evidence(TEXT, UUID, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.legal_restore_evidence(TEXT, UUID, TEXT) TO authenticated, service_role;
 REVOKE ALL ON FUNCTION public.legal_erase_evidence_pii(TEXT, UUID, TEXT, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.legal_erase_evidence_pii(TEXT, UUID, TEXT, TEXT) TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.partner_assigned_to_order(UUID) TO anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.partner_assigned_to_order(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.partner_assigned_to_order(UUID) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.partner_assigned_to_order_stage(UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.partner_assigned_to_order_stage(UUID, TEXT) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.user_can_insert_order_evidence(UUID, UUID, UUID, UUID, public.order_evidence_stage) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.user_can_insert_order_evidence(UUID, UUID, UUID, UUID, public.order_evidence_stage) TO authenticated, service_role;
 
 CREATE TRIGGER trg_seller_facilities_updated_at BEFORE UPDATE ON public.seller_facilities FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();

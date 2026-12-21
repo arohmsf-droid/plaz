@@ -19,7 +19,7 @@ interface DisclosureItem {
   issue_date: string | null;
   testing_date: string | null;
   expiry_date: string | null;
-  status: string;
+  display_status: string;
   version: number;
 }
 
@@ -42,27 +42,24 @@ export function VerificationCentre({ productId, sellerSlug }: VerificationCentre
       setConfigured(true);
       const supabase = createBrowserSupabaseClient();
       if (!supabase) return;
-      let query = supabase
-        .from('customer_disclosures')
-        .select(
-          'id, display_title, document_type, source_scope, issuing_authority, safe_reference_number, scope_disclaimer, issue_date, testing_date, expiry_date, status, version',
-        )
-        .in('status', ['published', 'expired', 'historical'])
-        .eq('scan_status', 'clean')
-        .eq('redaction_confirmed', true)
-        .eq('legal_restriction_status', 'none');
-
-      if (productId) {
-        query = query.eq('product_id', productId);
-      } else if (sellerSlug) {
+      let targetSellerId: string | null = null;
+      if (!productId && sellerSlug) {
         const { data: seller } = await supabase
           .from('sellers')
           .select('id')
           .eq('slug', sellerSlug)
           .maybeSingle();
-        if (seller) query = query.eq('seller_id', seller.id);
+        if (!seller) {
+          setItems([]);
+          return;
+        }
+        targetSellerId = seller.id;
       }
-      const { data } = await query;
+
+      const { data } = await supabase.rpc('get_public_customer_disclosures', {
+        p_product_id: productId ?? null,
+        p_seller_id: targetSellerId,
+      });
       setItems((data ?? []) as DisclosureItem[]);
     }
     void load();
@@ -115,12 +112,12 @@ export function VerificationCentre({ productId, sellerSlug }: VerificationCentre
                 <div className="font-semibold text-white">{item.display_title}</div>
                 <span
                   className={
-                    item.status === 'published'
+                    item.display_status === 'published'
                       ? 'rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-200'
                       : 'rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-medium text-amber-200'
                   }
                 >
-                  {item.status === 'published' ? 'Verified / Current' : item.status}
+                  {item.display_status === 'published' ? 'Verified / Current' : item.display_status}
                 </span>
               </div>
               <div className="mt-2 space-y-1 text-[11px] text-slate-300">
