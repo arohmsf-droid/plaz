@@ -1,0 +1,180 @@
+import { notFound } from 'next/navigation';
+import Link from 'next/link';
+import { ArrowLeft, CheckCircle2, Database } from 'lucide-react';
+import { findNavItemBySlug } from '@/lib/nav';
+import { LogisticsSimulator } from '@/components/LogisticsSimulator';
+import { CommercialSimulator } from '@/components/CommercialSimulator';
+import { BadgeEligibilityChecker } from '@/components/BadgeEligibilityChecker';
+import { LiveTableBrowser } from '@/components/LiveTableBrowser';
+
+const TABLE_VIEWS: Record<
+  string,
+  {
+    table: string;
+    columns: string[];
+    action?: { column: string; approveValue: string; rejectValue: string };
+  }
+> = {
+  sellers: {
+    table: 'sellers',
+    columns: ['id', 'business_name', 'city', 'state', 'fssai_license_number', 'status'],
+    action: { column: 'status', approveValue: 'active', rejectValue: 'suspended' },
+  },
+  kyc: {
+    table: 'seller_documents',
+    columns: ['id', 'seller_id', 'document_type', 'document_number', 'expires_at', 'status'],
+    action: { column: 'status', approveValue: 'approved', rejectValue: 'rejected' },
+  },
+  products: {
+    table: 'products',
+    columns: ['id', 'name', 'sku', 'base_price_inr', 'requires_cold_chain', 'approval_status'],
+    action: { column: 'approval_status', approveValue: 'approved', rejectValue: 'rejected' },
+  },
+  categories: {
+    table: 'product_categories',
+    columns: ['id', 'name', 'slug', 'requires_cold_chain', 'requires_fssai', 'is_active'],
+  },
+  inspections: {
+    table: 'quality_inspections',
+    columns: ['id', 'target_type', 'verification_category', 'result', 'score', 'expires_at'],
+    action: { column: 'result', approveValue: 'passed', rejectValue: 'failed' },
+  },
+  'lab-reports': {
+    table: 'lab_reports',
+    columns: ['id', 'lab_name', 'report_number', 'reported_at', 'expires_at', 'status'],
+    action: { column: 'status', approveValue: 'approved', rejectValue: 'rejected' },
+  },
+  compliance: {
+    table: 'seller_documents',
+    columns: ['id', 'document_type', 'document_number', 'expires_at', 'status'],
+  },
+  badges: {
+    table: 'verification_badges',
+    columns: ['id', 'code', 'name', 'category', 'validity_days', 'is_active'],
+  },
+  orders: {
+    table: 'orders',
+    columns: ['id', 'order_number', 'order_type', 'status', 'grand_total_inr', 'created_at'],
+  },
+  hubs: {
+    table: 'collection_hubs',
+    columns: ['id', 'code', 'name', 'hub_type', 'city', 'state', 'has_cold_storage', 'capacity_kg'],
+  },
+  logistics: {
+    table: 'logistics_rate_rules',
+    columns: ['id', 'name', 'scope', 'base_fee_inr', 'per_kg_rate_inr', 'plaz_subsidy_ratio', 'is_active'],
+  },
+  'delivery-partners': {
+    table: 'delivery_partners',
+    columns: ['id', 'partner_code', 'vehicle_type', 'has_cold_box', 'status', 'is_available'],
+    action: { column: 'status', approveValue: 'active', rejectValue: 'suspended' },
+  },
+  commercial: {
+    table: 'platform_fees',
+    columns: ['id', 'name', 'target', 'fee_type', 'value', 'is_active'],
+  },
+  settlements: {
+    table: 'seller_settlements',
+    columns: ['id', 'settlement_number', 'period_start', 'period_end', 'net_payout_inr', 'status'],
+    action: { column: 'status', approveValue: 'approved', rejectValue: 'on_hold' },
+  },
+  subscriptions: {
+    table: 'subscription_plans',
+    columns: ['id', 'code', 'name', 'audience', 'billing_interval', 'price_inr', 'is_active'],
+  },
+  customers: {
+    table: 'customers',
+    columns: ['id', 'user_id', 'default_city', 'default_state', 'status'],
+    action: { column: 'status', approveValue: 'active', rejectValue: 'suspended' },
+  },
+  disputes: {
+    table: 'complaints',
+    columns: ['id', 'ticket_number', 'category', 'priority', 'subject', 'status'],
+  },
+  reports: {
+    table: 'financial_ledger_entries',
+    columns: ['id', 'entry_type', 'direction', 'account_scope', 'amount_inr', 'created_at'],
+  },
+  'audit-logs': {
+    table: 'audit_logs',
+    columns: ['id', 'action', 'entity_table', 'entity_id', 'actor_user_id', 'created_at'],
+  },
+  settings: {
+    table: 'system_settings',
+    columns: ['key', 'value_json', 'description', 'is_public'],
+  },
+};
+
+interface SectionPageProps {
+  params: Promise<{ section: string }>;
+}
+
+export default async function AdminSectionPage({ params }: SectionPageProps) {
+  const { section } = await params;
+  const item = findNavItemBySlug(section);
+
+  if (!item || item.slug === 'dashboard') {
+    notFound();
+  }
+
+  const tableConfig = TABLE_VIEWS[item.slug];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <Link
+          href="/admin"
+          className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-sky-300 hover:text-sky-200"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to Dashboard
+        </Link>
+        <h1 className="text-2xl font-semibold tracking-tight text-white">{item.label}</h1>
+        <p className="mt-1.5 max-w-2xl text-sm text-slate-400">{item.summary}</p>
+      </div>
+
+      {item.slug === 'logistics' && <LogisticsSimulator />}
+      {item.slug === 'commercial' && <CommercialSimulator />}
+      {item.slug === 'badges' && <BadgeEligibilityChecker />}
+
+      {tableConfig && (
+        <LiveTableBrowser
+          tableName={tableConfig.table}
+          columns={tableConfig.columns}
+          allowStatusAction={tableConfig.action}
+        />
+      )}
+
+      <div className="grid gap-6 md:grid-cols-2">
+        <div className="plaz-panel p-5">
+          <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
+            <Database className="h-4 w-4 text-sky-400" />
+            <span>Backed Database Tables</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {item.tables.map((table) => (
+              <code
+                key={table}
+                className="rounded-md border border-white/10 bg-plaz-navy-950/70 px-2.5 py-1 text-xs text-sky-200"
+              >
+                public.{table}
+              </code>
+            ))}
+          </div>
+        </div>
+
+        <div className="plaz-panel p-5">
+          <h2 className="mb-3 text-sm font-semibold text-white">Module Capabilities</h2>
+          <ul className="space-y-2">
+            {item.plannedFeatures.map((feature) => (
+              <li key={feature} className="flex items-start gap-2.5 text-xs text-slate-300">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                <span>{feature}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}

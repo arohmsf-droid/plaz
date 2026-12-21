@@ -1,0 +1,23 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    @apply bg-plaz-navy-950 text-slate-50 antialiased;
+  }
+}
+
+.plaz-dot-bg {
+  background-color: #061121;
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(16, 185, 129, 0.12), transparent 36%),
+    radial-gradient(circle at 88% 90%, rgba(56, 189, 248, 0.08), transparent 34%),
+    radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 22px 22px;
+}
+
+.plaz-panel {
+  @apply rounded-xl border border-white/10 bg-plaz-navy-900/80 backdrop-blur-md shadow-xl;
+}
