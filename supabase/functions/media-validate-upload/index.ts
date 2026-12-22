@@ -13,7 +13,7 @@ const corsHeaders = {
 };
 
 const MAX_BYTES_BY_BUCKET: Record<string, number> = {
-  'product-media-staging': 5 * 1024 * 1024,
+  'product-media-staging': 3 * 1024 * 1024, // Aligned with migration 00021 chk_product_images_size_3mb
   'seller-media': 5 * 1024 * 1024,
   'verification-documents': 15 * 1024 * 1024,
   'identity-documents': 10 * 1024 * 1024,
