@@ -9,6 +9,7 @@ import { ReplacementSimulator } from '@/components/ReplacementSimulator';
 import { OfferCapacitySimulator } from '@/components/OfferCapacitySimulator';
 import { DocumentViewerPanel } from '@/components/DocumentViewerDrawer';
 import { LiveTableBrowser } from '@/components/LiveTableBrowser';
+import { AdminOperationsPanel } from '@/components/AdminOperationsPanel';
 
 const TABLE_VIEWS: Record<
   string,
@@ -179,6 +180,8 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
       {item.slug === 'seller-media' && <DocumentViewerPanel defaultTargetType="seller_media" />}
       {item.slug === 'products' && <DocumentViewerPanel defaultTargetType="product_staging" />}
       {item.slug === 'orders' && <DocumentViewerPanel defaultTargetType="order_evidence" />}
+
+      <AdminOperationsPanel section={item.slug} />
 
       {tableConfig && (
         <LiveTableBrowser

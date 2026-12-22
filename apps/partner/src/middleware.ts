@@ -23,7 +23,7 @@ export async function middleware(request: NextRequest) {
   const env = getEnv();
   if (!env) {
     if (process.env.NODE_ENV !== 'production') return NextResponse.next();
-    return NextResponse.redirect(new URL('/?reason=unconfigured', request.url));
+    return NextResponse.redirect(new URL('/login?reason=unconfigured', request.url));
   }
 
   let response = NextResponse.next({ request });
@@ -40,7 +40,9 @@ export async function middleware(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) {
-    return NextResponse.redirect(new URL('/?reason=auth_required', request.url));
+    const loginUrl = new URL('/login', request.url);
+    loginUrl.searchParams.set('next', pathname);
+    return NextResponse.redirect(loginUrl);
   }
 
   const { data: roleRows } = await supabase
@@ -54,7 +56,7 @@ export async function middleware(request: NextRequest) {
   });
 
   if (!allowed) {
-    return NextResponse.redirect(new URL('/?reason=forbidden', request.url));
+    return NextResponse.redirect(new URL('/login?reason=forbidden', request.url));
   }
 
   return response;

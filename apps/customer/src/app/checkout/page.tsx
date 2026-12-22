@@ -3,14 +3,26 @@
 import { useState } from 'react';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { calculateCheckoutSummary } from '@plaz/business-logic';
+import {
+  createBrowserSupabaseClient,
+  createPaymentOrder,
+  getDeliveryQuote,
+  isSupabaseConfigured,
+} from '@plaz/api';
 
 export default function CheckoutPage() {
   const [subtotal, setSubtotal] = useState(650);
-  const [discount, setDiscount] = useState(50);
+  // Decision #1: Zero promotional discounts at launch (DB constraint chk_orders_no_promo_subsidy).
+  const discount = 0;
   const [deliveryCharge, setDeliveryCharge] = useState(40);
+  const [weightKg, setWeightKg] = useState(1);
   const [orderType, setOrderType] = useState<'standard' | 'pre_order' | 'batch_order' | 'subscription'>('pre_order');
   const [method, setMethod] = useState<'upi' | 'card' | 'netbanking'>('upi');
+  const [orderIdInput, setOrderIdInput] = useState('');
   const [allowEquivalentReplacement, setAllowEquivalentReplacement] = useState(false);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const summary = calculateCheckoutSummary({
     itemsSubtotalInr: subtotal,
@@ -28,6 +40,56 @@ export default function CheckoutPage() {
       isActive: true,
     },
   });
+
+  async function handleFetchQuote() {
+    if (!isSupabaseConfigured()) {
+      setActionError('Supabase Cloud is not configured.');
+      return;
+    }
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setActionLoading(true);
+    setActionError(null);
+    setActionMsg(null);
+    const res = await getDeliveryQuote(supabase, {
+      scope: 'same_city',
+      actualWeightKg: Math.max(0.1, weightKg),
+    });
+    if (res.error) {
+      setActionError(`Delivery quote failed: ${res.error}`);
+    } else {
+      const charge = Number(res.data?.customer_delivery_charge_inr ?? res.data?.total_inr ?? deliveryCharge);
+      if (Number.isFinite(charge)) setDeliveryCharge(charge);
+      setActionMsg(`Live delivery quote applied (₹${charge.toFixed(2)}).`);
+    }
+    setActionLoading(false);
+  }
+
+  async function handleCreatePayment() {
+    if (!orderIdInput.trim()) {
+      setActionError('Enter a pending_payment Order UUID to invoke payments-create-order.');
+      return;
+    }
+    if (!isSupabaseConfigured()) {
+      setActionError('Supabase Cloud is not configured.');
+      return;
+    }
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setActionLoading(true);
+    setActionError(null);
+    setActionMsg(null);
+    const res = await createPaymentOrder(supabase, {
+      orderId: orderIdInput.trim(),
+      paymentMethod: method,
+    });
+    if (res.error) {
+      setActionError(res.error);
+    } else {
+      setActionMsg(`Payment order response received: ${JSON.stringify(res.data)}`);
+    }
+    setActionLoading(false);
+  }
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
@@ -75,12 +137,23 @@ export default function CheckoutPage() {
             />
           </label>
           <label className="block text-xs text-slate-300">
-            <span className="mb-1 block">Promo Discount (₹)</span>
+            <span className="mb-1 block">Weight (kg) for Live Quote</span>
             <input
               type="number"
-              min={0}
-              value={discount}
-              onChange={(e) => setDiscount(Number(e.target.value) || 0)}
+              min={0.1}
+              step={0.1}
+              value={weightKg}
+              onChange={(e) => setWeightKg(Number(e.target.value) || 0.1)}
+              className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
+            />
+          </label>
+          <label className="block text-xs text-slate-300">
+            <span className="mb-1 block">Pending Order UUID (optional)</span>
+            <input
+              type="text"
+              placeholder="UUID from orders table"
+              value={orderIdInput}
+              onChange={(e) => setOrderIdInput(e.target.value)}
               className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
             />
           </label>
@@ -163,14 +236,36 @@ export default function CheckoutPage() {
           </dl>
         </div>
 
-        <button
-          type="button"
-          disabled
-          className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600/60 py-2.5 text-xs font-semibold text-white disabled:cursor-not-allowed"
-        >
-          <ShieldCheck className="h-4 w-4" />
-          Connect Payment Gateway to Pay
-        </button>
+        {actionMsg && (
+          <div className="mt-3 rounded border border-emerald-400/30 bg-emerald-500/10 p-2.5 text-[11px] text-emerald-100">
+            {actionMsg}
+          </div>
+        )}
+        {actionError && (
+          <div className="mt-3 rounded border border-rose-400/30 bg-rose-500/10 p-2.5 text-[11px] text-rose-100">
+            {actionError}
+          </div>
+        )}
+
+        <div className="mt-6 space-y-2">
+          <button
+            type="button"
+            disabled={actionLoading}
+            onClick={() => void handleFetchQuote()}
+            className="w-full rounded-lg border border-white/15 bg-white/5 py-2 text-xs font-medium text-slate-100 hover:bg-white/10 disabled:opacity-50"
+          >
+            Fetch Live Delivery Quote
+          </button>
+          <button
+            type="button"
+            disabled={actionLoading || !orderIdInput.trim()}
+            onClick={() => void handleCreatePayment()}
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 py-2.5 text-xs font-semibold text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:bg-blue-600/50"
+          >
+            <ShieldCheck className="h-4 w-4" />
+            {actionLoading ? 'Contacting backend...' : 'Initiate Payment Order (Test Mode)'}
+          </button>
+        </div>
       </div>
     </div>
   );

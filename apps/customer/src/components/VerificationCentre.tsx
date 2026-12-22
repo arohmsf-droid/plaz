@@ -4,24 +4,14 @@ import { useEffect, useState } from 'react';
 import { Download, Eye, ShieldCheck } from 'lucide-react';
 import {
   createBrowserSupabaseClient,
+  fetchPublicSellerBySlug,
+  getPublicDisclosures,
   isSupabaseConfigured,
   requestSignedMediaUrl,
+  type PublicDisclosureItem,
 } from '@plaz/api';
 
-interface DisclosureItem {
-  id: string;
-  display_title: string;
-  document_type: string;
-  source_scope: string;
-  issuing_authority: string | null;
-  safe_reference_number: string | null;
-  scope_disclaimer: string;
-  issue_date: string | null;
-  testing_date: string | null;
-  expiry_date: string | null;
-  display_status: string;
-  version: number;
-}
+type DisclosureItem = PublicDisclosureItem;
 
 interface VerificationCentreProps {
   productId?: string;
@@ -31,6 +21,8 @@ interface VerificationCentreProps {
 export function VerificationCentre({ productId, sellerSlug }: VerificationCentreProps) {
   const [items, setItems] = useState<DisclosureItem[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [configured, setConfigured] = useState(false);
 
   useEffect(() => {
@@ -40,27 +32,41 @@ export function VerificationCentre({ productId, sellerSlug }: VerificationCentre
         return;
       }
       setConfigured(true);
+      setLoading(true);
+      setError(null);
       const supabase = createBrowserSupabaseClient();
-      if (!supabase) return;
+      if (!supabase) {
+        setLoading(false);
+        return;
+      }
       let targetSellerId: string | null = null;
       if (!productId && sellerSlug) {
-        const { data: seller } = await supabase
-          .from('sellers')
-          .select('id')
-          .eq('slug', sellerSlug)
-          .maybeSingle();
-        if (!seller) {
-          setItems([]);
+        // Uses public_seller_profiles view (00018) instead of restricted raw public.sellers
+        const sellerRes = await fetchPublicSellerBySlug(supabase, sellerSlug);
+        if (sellerRes.error) {
+          setError(sellerRes.error);
+          setLoading(false);
           return;
         }
-        targetSellerId = seller.id;
+        if (!sellerRes.data) {
+          setItems([]);
+          setLoading(false);
+          return;
+        }
+        targetSellerId = sellerRes.data.id;
       }
 
-      const { data } = await supabase.rpc('get_public_customer_disclosures', {
-        p_product_id: productId ?? null,
-        p_seller_id: targetSellerId,
+      const discRes = await getPublicDisclosures(supabase, {
+        productId: productId ?? null,
+        sellerId: targetSellerId,
       });
-      setItems((data ?? []) as DisclosureItem[]);
+      if (discRes.error) {
+        setError(discRes.error);
+        setItems([]);
+      } else {
+        setItems(discRes.data ?? []);
+      }
+      setLoading(false);
     }
     void load();
   }, [productId, sellerSlug]);
@@ -94,11 +100,16 @@ export function VerificationCentre({ productId, sellerSlug }: VerificationCentre
       </p>
 
       {msg && <div className="rounded border border-sky-400/30 bg-sky-500/10 p-2.5 text-xs text-sky-100">{msg}</div>}
+      {error && <div className="rounded border border-rose-400/30 bg-rose-500/10 p-2.5 text-xs text-rose-100">{error}</div>}
 
       {!configured ? (
         <div className="rounded-lg border border-white/10 bg-plaz-navy-950/60 p-4 text-xs text-slate-300">
-          Live approved disclosures appear automatically once migration 00015 is applied on
+          Live approved disclosures appear automatically once migrations 00017–00025 are applied on
           Supabase Cloud and reviewers publish redacted certificates/reports.
+        </div>
+      ) : loading ? (
+        <div className="rounded-lg border border-white/10 bg-plaz-navy-950/60 p-4 text-xs text-slate-400">
+          Loading published verification disclosures...
         </div>
       ) : items.length === 0 ? (
         <div className="rounded-lg border border-white/10 bg-plaz-navy-950/60 p-4 text-xs text-slate-400">

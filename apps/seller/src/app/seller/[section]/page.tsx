@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import type { OfferStatus } from '@plaz/types';
 import { convertPackUnitsToBase, evaluateOfferReservation } from '@plaz/business-logic';
 import { MediaUploader } from '@/components/MediaUploader';
+import { SellerSectionLivePanel } from '@/components/SellerSectionLivePanel';
 
 const SECTION_META: Record<string, { title: string; desc: string; tables: string[] }> = {
   profile: {
@@ -195,6 +196,8 @@ export default function SellerSectionPage() {
           </span>
         </div>
       )}
+
+      <SellerSectionLivePanel section={slug} />
 
       <div className="plaz-panel p-5">
         <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-white">
