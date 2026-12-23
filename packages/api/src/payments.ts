@@ -207,3 +207,87 @@ export async function adminResolveReconciliationException(
     error: null,
   };
 }
+
+export interface WebhookEventQueueRow {
+  id: string;
+  gateway_name: string;
+  gateway_event_id: string;
+  event_type: string;
+  signature_valid: boolean;
+  processing_status: string;
+  attempt_count: number;
+  max_attempts: number;
+  next_retry_at: string | null;
+  error_message: string | null;
+  received_at: string;
+  processed_at: string | null;
+}
+
+export interface GatewaySettlementBatchRow {
+  id: string;
+  gateway_name: string;
+  batch_reference: string;
+  period_start: string;
+  period_end: string;
+  gross_captured_inr: number;
+  net_settled_inr: number;
+  status: string;
+  metadata_json: Record<string, unknown>;
+  updated_at: string;
+}
+
+export async function adminFetchWebhookQueue(
+  supabase: SupabaseClient,
+  status?: string,
+): Promise<ApiResult<WebhookEventQueueRow[]>> {
+  let query = supabase
+    .from('payment_webhook_events')
+    .select('id, gateway_name, gateway_event_id, event_type, signature_valid, processing_status, attempt_count, max_attempts, next_retry_at, error_message, received_at, processed_at')
+    .order('received_at', { ascending: false })
+    .limit(100);
+  if (status && status !== 'all') {
+    query = query.eq('processing_status', status);
+  }
+  const { data, error } = await query;
+  if (error) return { data: null, error: error.message };
+  return { data: (data ?? []) as WebhookEventQueueRow[], error: null };
+}
+
+export async function adminRequeueWebhookEvent(
+  supabase: SupabaseClient,
+  eventId: string,
+  reason: string,
+): Promise<ApiResult<{ ok: boolean; event_id: string; status: string }>> {
+  const trimmed = reason.trim();
+  if (trimmed.length < 10) {
+    return { data: null, error: 'Reason (min 10 characters) is mandatory to requeue an event.' };
+  }
+  const { data, error } = await supabase.rpc('admin_requeue_webhook_event', {
+    p_event_id: eventId,
+    p_reason: trimmed,
+  });
+  if (error) return { data: null, error: error.message };
+  return { data: data as { ok: boolean; event_id: string; status: string }, error: null };
+}
+
+export async function adminFetchSettlementBatches(
+  supabase: SupabaseClient,
+): Promise<ApiResult<GatewaySettlementBatchRow[]>> {
+  const { data, error } = await supabase
+    .from('gateway_settlement_batches')
+    .select('id, gateway_name, batch_reference, period_start, period_end, gross_captured_inr, net_settled_inr, status, metadata_json, updated_at')
+    .order('updated_at', { ascending: false })
+    .limit(50);
+  if (error) return { data: null, error: error.message };
+  return { data: (data ?? []) as GatewaySettlementBatchRow[], error: null };
+}
+
+export async function adminTriggerRecoveryWorker(
+  supabase: SupabaseClient,
+): Promise<ApiResult<Record<string, unknown>>> {
+  const { data, error } = await supabase.functions.invoke('payments-recovery-worker', {
+    body: {},
+  });
+  if (error) return { data: null, error: error.message };
+  return { data: (data ?? {}) as Record<string, unknown>, error: null };
+}
