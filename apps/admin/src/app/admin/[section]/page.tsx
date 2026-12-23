@@ -8,6 +8,7 @@ import { BadgeEligibilityChecker } from '@/components/BadgeEligibilityChecker';
 import { ReplacementSimulator } from '@/components/ReplacementSimulator';
 import { OfferCapacitySimulator } from '@/components/OfferCapacitySimulator';
 import { DocumentViewerPanel } from '@/components/DocumentViewerDrawer';
+import { AdminProductApprovalPanel } from '@/components/AdminProductApprovalPanel';
 import { LiveTableBrowser } from '@/components/LiveTableBrowser';
 import { AdminOperationsPanel } from '@/components/AdminOperationsPanel';
 
@@ -178,7 +179,12 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
       {item.slug === 'lab-reports' && <DocumentViewerPanel defaultTargetType="lab_report" />}
       {item.slug === 'disclosures' && <DocumentViewerPanel defaultTargetType="customer_disclosure" />}
       {item.slug === 'seller-media' && <DocumentViewerPanel defaultTargetType="seller_media" />}
-      {item.slug === 'products' && <DocumentViewerPanel defaultTargetType="product_staging" />}
+      {item.slug === 'products' && (
+        <div className="space-y-4">
+          <AdminProductApprovalPanel />
+          <DocumentViewerPanel defaultTargetType="product_staging" />
+        </div>
+      )}
       {item.slug === 'orders' && <DocumentViewerPanel defaultTargetType="order_evidence" />}
 
       <AdminOperationsPanel section={item.slug} />

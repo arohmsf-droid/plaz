@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import type { OfferStatus } from '@plaz/types';
 import { convertPackUnitsToBase, evaluateOfferReservation } from '@plaz/business-logic';
 import { MediaUploader } from '@/components/MediaUploader';
+import { SellerProductsManager } from '@/components/SellerProductsManager';
 import { SellerProfileCard } from '@/components/SellerProfileCard';
 import { SellerSectionLivePanel } from '@/components/SellerSectionLivePanel';
 
@@ -141,11 +142,14 @@ export default function SellerSectionPage() {
       )}
 
       {slug === 'products' && (
-        <MediaUploader
-          mode="product_staging"
-          title="Upload Product Image to Private Staging (Promoted After Approval)"
-          allowPdf={false}
-        />
+        <div className="space-y-4">
+          <SellerProductsManager />
+          <MediaUploader
+            mode="product_staging"
+            title="Upload Product Image to Private Staging (Promoted After Approval)"
+            allowPdf={false}
+          />
+        </div>
       )}
 
       {slug === 'offers' && (
