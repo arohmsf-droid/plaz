@@ -7,6 +7,7 @@ export default defineConfig({
       'packages/**/__tests__/**/*.test.ts',
       'apps/**/__tests__/**/*.test.ts',
       'supabase/functions/**/__tests__/**/*.test.ts',
+      'tools/**/__tests__/**/*.test.ts',
     ],
   },
 });

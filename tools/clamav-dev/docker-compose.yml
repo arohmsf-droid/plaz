@@ -1,0 +1,35 @@
+# Local-only development ClamAV stack for PLAZ.
+# Binds strictly to 127.0.0.1:8088 — NEVER expose publicly or without Bearer auth.
+services:
+  clamd:
+    image: clamav/clamav:stable
+    container_name: plaz-clamd-dev
+    restart: unless-stopped
+    volumes:
+      - clamav-db:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "echo PING | nc -w 2 127.0.0.1 3310 | grep -q PONG"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+
+  clamav-rest:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: plaz-clamav-rest-dev
+    restart: unless-stopped
+    depends_on:
+      clamd:
+        condition: service_healthy
+    environment:
+      CLAMD_HOST: clamd
+      CLAMD_PORT: "3310"
+      CLAMD_TIMEOUT_MS: "8000"
+      MALWARE_SCANNER_API_KEY: ${MALWARE_SCANNER_API_KEY:?Set MALWARE_SCANNER_API_KEY in tools/clamav-dev/.env}
+    ports:
+      # Loopback only — never exposed on LAN or public interfaces
+      - "127.0.0.1:8088:8088"
+
+volumes:
+  clamav-db:
