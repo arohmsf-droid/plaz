@@ -14,6 +14,7 @@ import {
   createBrowserSupabaseClient,
   isSupabaseConfigured,
   type BackgroundJobSummary,
+  type HeldSettlementDecision,
 } from '@plaz/api';
 
 type EvidenceTable =
@@ -39,8 +40,9 @@ export function AdminOperationsPanel({ section }: Props) {
   const [periodStart, setPeriodStart] = useState('2026-12-01');
   const [periodEnd, setPeriodEnd] = useState('2026-12-22');
   const [settlementId, setSettlementId] = useState('');
-  const [decision, setDecision] = useState<'approve_payout' | 'waive_writeoff' | 'offline_recovery' | 'reject'>('offline_recovery');
+  const [decision, setDecision] = useState<HeldSettlementDecision>('hold_pending_recovery');
   const [reason, setReason] = useState('');
+  const [resolutionNotes, setResolutionNotes] = useState('');
 
   // Refund fields
   const [refundId, setRefundId] = useState('');
@@ -132,44 +134,67 @@ export function AdminOperationsPanel({ section }: Props) {
               <Play className="h-3 w-3" /> Generate Settlement
             </button>
           </div>
-          <div className="grid gap-2 border-t border-white/10 pt-3 sm:grid-cols-4">
-            <input
-              placeholder="Held Settlement UUID"
-              value={settlementId}
-              onChange={(e) => setSettlementId(e.target.value)}
-              className="rounded border border-white/15 bg-plaz-navy-950/70 px-2.5 py-1.5 text-white"
-            />
-            <select
-              value={decision}
-              onChange={(e) => setDecision(e.target.value as typeof decision)}
-              className="rounded border border-white/15 bg-plaz-navy-950/70 px-2.5 py-1.5 text-white"
-            >
-              <option value="offline_recovery">offline_recovery</option>
-              <option value="waive_writeoff">waive_writeoff</option>
-              <option value="approve_payout">approve_payout</option>
-              <option value="reject">reject</option>
-            </select>
-            <input
-              placeholder="Audit reason (min 10 chars)"
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              className="rounded border border-white/15 bg-plaz-navy-950/70 px-2.5 py-1.5 text-white"
-            />
-            <button
-              type="button"
-              disabled={busy || !settlementId.trim() || reason.trim().length < 10}
-              onClick={() => {
-                const supabase = createBrowserSupabaseClient();
-                if (!supabase) return;
-                void run(
-                  () => adminResolveHeldSettlement(supabase, { settlementId: settlementId.trim(), decision, reason: reason.trim() }),
-                  'resolve_held_settlement',
-                );
-              }}
-              className="rounded border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 font-medium text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
-            >
-              Resolve Hold
-            </button>
+          <div className="space-y-2 border-t border-white/10 pt-3">
+            <div className="grid gap-2 sm:grid-cols-3">
+              <input
+                placeholder="Held Settlement UUID"
+                value={settlementId}
+                onChange={(e) => setSettlementId(e.target.value)}
+                className="rounded border border-white/15 bg-plaz-navy-950/70 px-2.5 py-1.5 text-white"
+              />
+              <select
+                value={decision}
+                onChange={(e) => setDecision(e.target.value as HeldSettlementDecision)}
+                className="rounded border border-white/15 bg-plaz-navy-950/70 px-2.5 py-1.5 text-white"
+              >
+                <option value="hold_pending_recovery">hold_pending_recovery</option>
+                <option value="seller_remitted_offline">seller_remitted_offline</option>
+                <option value="waived_writeoff">waived_writeoff</option>
+                <option value="manual_adjustment_resolved">manual_adjustment_resolved</option>
+                <option value="disputed">disputed</option>
+              </select>
+              <input
+                placeholder="Review reason (min 5 chars)"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                className="rounded border border-white/15 bg-plaz-navy-950/70 px-2.5 py-1.5 text-white"
+              />
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <textarea
+                rows={2}
+                placeholder="Mandatory resolution notes (min 10 chars, audit-logged)"
+                value={resolutionNotes}
+                onChange={(e) => setResolutionNotes(e.target.value)}
+                className="flex-1 rounded border border-white/15 bg-plaz-navy-950/70 px-2.5 py-1.5 text-white"
+              />
+              <button
+                type="button"
+                disabled={
+                  busy ||
+                  !settlementId.trim() ||
+                  reason.trim().length < 5 ||
+                  resolutionNotes.trim().length < 10
+                }
+                onClick={() => {
+                  const supabase = createBrowserSupabaseClient();
+                  if (!supabase) return;
+                  void run(
+                    () =>
+                      adminResolveHeldSettlement(supabase, {
+                        settlementId: settlementId.trim(),
+                        decision,
+                        reason: reason.trim(),
+                        resolutionNotes: resolutionNotes.trim(),
+                      }),
+                    'resolve_held_settlement',
+                  );
+                }}
+                className="self-end rounded border border-amber-400/40 bg-amber-500/20 px-4 py-2 font-medium text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
+              >
+                Resolve Hold
+              </button>
+            </div>
           </div>
         </div>
       )}

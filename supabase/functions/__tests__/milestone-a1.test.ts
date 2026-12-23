@@ -374,6 +374,8 @@ describe('settlements-generate handler', () => {
       { createAdminClient: () => client, authenticateUser: async () => ({ id: 'u-fin' }) },
     );
     expect(r201.status).toBe(201);
+    expect(r201.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(rBad.headers.get('Access-Control-Allow-Origin')).toBe('*');
     const body = await r201.json();
     expect(body.lineItemsCount).toBe(2);
     expect(body.settlement.status).toBe('on_hold');
@@ -381,6 +383,47 @@ describe('settlements-generate handler', () => {
     expect(body.settlement.auto_bank_debit).toBe(false);
     expect(tables).not.toContain('seller_settlements');
     expect(tables).not.toContain('settlement_items');
+  });
+
+  it('handles OPTIONS CORS preflight and attaches CORS headers on 401/403/405', async () => {
+    const client = {
+      rpc: vi.fn(),
+      from: () => makeBuilder(() => ({ data: [{ role: 'customer' }], error: null })),
+      storage: { from: vi.fn() },
+    } as unknown as AdminClientLike;
+
+    const rOpt = await handleSettlementsGenerate(
+      new Request('http://localhost/s', { method: 'OPTIONS' }),
+      { createAdminClient: () => client, authenticateUser: async () => null },
+    );
+    expect(rOpt.status).toBe(200);
+    expect(rOpt.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(rOpt.headers.get('Access-Control-Allow-Methods')).toContain('OPTIONS');
+
+    const r401 = await handleSettlementsGenerate(
+      new Request('http://localhost/s', { method: 'POST', body: '{}' }),
+      { createAdminClient: () => client, authenticateUser: async () => null },
+    );
+    expect(r401.status).toBe(401);
+    expect(r401.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const r403 = await handleSettlementsGenerate(
+      new Request('http://localhost/s', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok' },
+        body: '{}',
+      }),
+      { createAdminClient: () => client, authenticateUser: async () => ({ id: 'u-cust' }) },
+    );
+    expect(r403.status).toBe(403);
+    expect(r403.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const r405 = await handleSettlementsGenerate(
+      new Request('http://localhost/s', { method: 'GET' }),
+      { createAdminClient: () => client, authenticateUser: async () => null },
+    );
+    expect(r405.status).toBe(405);
+    expect(r405.headers.get('Access-Control-Allow-Origin')).toBe('*');
   });
 });
 

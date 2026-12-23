@@ -79,14 +79,24 @@ describe('packages/api marketplace contracts (Milestone A2)', () => {
 
     await adminResolveHeldSettlement(supabase, {
       settlementId: 's-1',
-      decision: 'offline_recovery',
+      decision: 'seller_remitted_offline',
       reason: 'Finance verified manual recovery',
+      resolutionNotes: 'Bank UTR verified manually by finance team.',
     });
     expect(rpc).toHaveBeenCalledWith('resolve_held_settlement', expect.objectContaining({
       p_settlement_id: 's-1',
-      p_decision: 'offline_recovery',
+      p_decision: 'seller_remitted_offline',
+      p_resolution_notes: 'Bank UTR verified manually by finance team.',
       p_actor_user_id: null,
     }));
+
+    const shortNotesRes = await adminResolveHeldSettlement(supabase, {
+      settlementId: 's-1',
+      decision: 'disputed',
+      reason: 'Valid reason',
+      resolutionNotes: 'short',
+    });
+    expect(shortNotesRes.error).toMatch(/at least 10 characters/i);
 
     await adminLegalRestrictEvidence(supabase, {
       table: 'product_images',

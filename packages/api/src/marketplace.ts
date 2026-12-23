@@ -436,20 +436,35 @@ export async function adminProcessRefund(
   return { data: (data ?? null) as Record<string, unknown> | null, error: null };
 }
 
+export type HeldSettlementDecision =
+  | 'hold_pending_recovery'
+  | 'seller_remitted_offline'
+  | 'waived_writeoff'
+  | 'manual_adjustment_resolved'
+  | 'disputed';
+
 export async function adminResolveHeldSettlement(
   supabase: SupabaseClient,
   params: {
     settlementId: string;
-    decision: 'approve_payout' | 'waive_writeoff' | 'offline_recovery' | 'reject';
+    decision: HeldSettlementDecision;
     reason: string;
-    resolutionNotes?: string;
+    resolutionNotes: string;
   },
 ): Promise<ApiResult<Record<string, unknown>>> {
+  const trimmedReason = params.reason.trim();
+  const trimmedNotes = params.resolutionNotes.trim();
+  if (trimmedReason.length < 5) {
+    return { data: null, error: 'Review reason must be at least 5 characters.' };
+  }
+  if (trimmedNotes.length < 10) {
+    return { data: null, error: 'Resolution notes must be at least 10 characters.' };
+  }
   const { data, error } = await supabase.rpc('resolve_held_settlement', {
     p_settlement_id: params.settlementId,
     p_decision: params.decision,
-    p_reason: params.reason,
-    p_resolution_notes: params.resolutionNotes ?? null,
+    p_reason: trimmedReason,
+    p_resolution_notes: trimmedNotes,
     p_actor_user_id: null, // DB enforces COALESCE(auth.uid(), p_actor_user_id)
   });
   if (error) return { data: null, error: error.message };

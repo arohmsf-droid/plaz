@@ -5,6 +5,7 @@
 // deducts completed refunds, holds negative net payouts (`status = 'on_hold'`),
 // and preserves maker-checker controls. Zero direct table inserts.
 // =============================================================================
+import { corsHeaders, handleCorsOptions } from '../_shared/cors.ts';
 import type { AdminClientLike } from '../_shared/types.ts';
 
 const ALLOWED_ROLES = ['super_admin', 'admin', 'finance_manager'];
@@ -18,7 +19,7 @@ export interface SettlementsGenerateDeps {
 function json(body: Record<string, unknown>, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
 }
 
@@ -26,7 +27,11 @@ export async function handleSettlementsGenerate(
   req: Request,
   deps: SettlementsGenerateDeps,
 ): Promise<Response> {
-  if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
+  const preflight = handleCorsOptions(req);
+  if (preflight) return preflight;
+  if (req.method !== 'POST') {
+    return new Response('Method Not Allowed', { status: 405, headers: corsHeaders });
+  }
 
   const authHeader = req.headers.get('Authorization');
   if (!authHeader) return json({ error: 'Unauthorized' }, 401);
