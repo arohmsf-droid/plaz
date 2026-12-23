@@ -1,11 +1,15 @@
 // =============================================================================
-// Core handler: payments-webhook
-// Verifies HMAC-SHA256 webhook signature and delegates payment capture,
-// reservation confirmation, order confirmation, and balanced double-entry
-// ledger posting atomically to `public.process_payment_capture()`.
-// Zero direct writes to `payments`, `orders`, or `financial_ledger_entries`.
+// Core handler: payments-webhook (Batch F2 Hardened)
+// - Verifies raw-body HMAC-SHA256 webhook signature using RazorpayAdapter.
+// - Records received events into `payment_webhook_events` BEFORE processing
+//   (when `adminClient.from` is available).
+// - Handles `payment.captured` (atomic F1 RPC + late-capture routing),
+//   `payment.failed` (never overwrites captured; releases active-attempt lock),
+//   and safely ignores deferred `refund.*` events.
 // =============================================================================
 import type { AdminClientLike, EnvReader } from '../_shared/types.ts';
+import { computeHmacSha256Hex, constantTimeEqual } from '../_shared/payment-gateway.ts';
+import { RazorpayAdapter } from '../_shared/razorpay-adapter.ts';
 
 export async function verifyHmacSha256(
   rawBody: string,
@@ -13,25 +17,8 @@ export async function verifyHmacSha256(
   secret: string,
 ): Promise<boolean> {
   if (!signature || !secret) return false;
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const digest = await crypto.subtle.sign('HMAC', key, enc.encode(rawBody));
-  const computed = Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-
-  if (computed.length !== signature.length) return false;
-  let mismatch = 0;
-  for (let i = 0; i < computed.length; i++) {
-    mismatch |= computed.charCodeAt(i) ^ signature.charCodeAt(i);
-  }
-  return mismatch === 0;
+  const computed = await computeHmacSha256Hex(rawBody, secret);
+  return constantTimeEqual(computed, signature);
 }
 
 export interface PaymentsWebhookDeps {
@@ -46,6 +33,28 @@ function json(body: Record<string, unknown>, status: number): Response {
   });
 }
 
+type InboxClient = {
+  from?: (table: string) => {
+    insert?: (row: Record<string, unknown>) => Promise<{ error: { code?: string; message: string } | null }>;
+    select?: (cols: string) => {
+      eq: (c1: string, v1: unknown) => {
+        eq: (c2: string, v2: unknown) => {
+          eq: (c3: string, v3: unknown) => {
+            maybeSingle: () => Promise<{ data: { processing_status?: string } | null; error: unknown }>;
+          };
+        };
+      };
+    };
+    update?: (row: Record<string, unknown>) => {
+      eq: (col: string, val: unknown) => {
+        eq?: (col2: string, val2: unknown) => {
+          in?: (col3: string, vals: unknown[]) => Promise<{ error: { message: string } | null }>;
+        };
+      };
+    };
+  };
+};
+
 export async function handlePaymentsWebhook(
   req: Request,
   deps: PaymentsWebhookDeps,
@@ -54,7 +63,9 @@ export async function handlePaymentsWebhook(
     return new Response('Method Not Allowed', { status: 405 });
   }
 
-  const webhookSecret = deps.getEnv('PAYMENT_GATEWAY_WEBHOOK_SECRET');
+  const webhookSecret =
+    deps.getEnv('RAZORPAY_WEBHOOK_SECRET') ??
+    deps.getEnv('PAYMENT_GATEWAY_WEBHOOK_SECRET');
   if (!webhookSecret) {
     return json({ error: 'Webhook secret not configured' }, 500);
   }
@@ -65,62 +76,156 @@ export async function handlePaymentsWebhook(
     req.headers.get('x-webhook-signature') ??
     '';
 
-  const valid = await verifyHmacSha256(rawBody, signature, webhookSecret);
+  const adapter = new RazorpayAdapter({ webhookSecret });
+  const valid = await adapter.verifyWebhookSignature(rawBody, signature);
   if (!valid) {
     return json({ error: 'Invalid webhook signature' }, 401);
   }
 
-  let payload: {
-    event?: string;
-    payload?: {
-      payment?: {
-        entity?: {
-          id?: string;
-          order_id?: string;
-          amount?: number;
-          currency?: string;
-          method?: string;
-          status?: string;
-        };
-      };
-    };
-  };
+  let normalized;
   try {
-    payload = JSON.parse(rawBody);
+    normalized = adapter.normalizeWebhookEvent(rawBody, {
+      'x-razorpay-event-id': req.headers.get('x-razorpay-event-id'),
+    });
   } catch {
     return json({ error: 'Malformed JSON payload' }, 400);
   }
 
-  if (payload.event !== 'payment.captured') {
-    return json({ ignored: true, event: payload.event ?? null }, 200);
+  const gatewayName = deps.getEnv('PAYMENT_GATEWAY_NAME') ?? normalized.provider;
+  const gatewayAccountId = deps.getEnv('RAZORPAY_ACCOUNT_ID') ?? 'default';
+  const adminClient = deps.createAdminClient();
+  const inbox = adminClient as unknown as InboxClient;
+
+  // Record received event BEFORE financial processing (unique per provider+account+event)
+  if (typeof inbox.from === 'function') {
+    const tbl = inbox.from('payment_webhook_events');
+    if (tbl && typeof tbl.insert === 'function') {
+      const { error: insErr } = await tbl.insert({
+        gateway_name: gatewayName,
+        gateway_account_id: gatewayAccountId,
+        gateway_event_id: normalized.eventId,
+        event_type: normalized.eventType,
+        signature_valid: true,
+        payment_reference: normalized.gatewayPaymentId,
+        payload_sanitized: normalized.sanitizedPayload,
+        processing_status: 'received',
+      });
+      if (insErr) {
+        if (insErr.code === '23505' || /duplicate key|unique constraint/i.test(insErr.message)) {
+          // Check prior processing_status so stuck 'received' or 'failed' events can safely retry
+          if (typeof tbl.select === 'function') {
+            const { data: existing } = await tbl
+              .select('processing_status')
+              .eq('gateway_name', gatewayName)
+              .eq('gateway_account_id', gatewayAccountId)
+              .eq('gateway_event_id', normalized.eventId)
+              .maybeSingle();
+            const st = existing?.processing_status;
+            if (st === 'received' || st === 'failed') {
+              // Fall through to idempotent retry processing
+            } else {
+              return json({ duplicate: true, acknowledged: true, eventId: normalized.eventId }, 200);
+            }
+          } else {
+            return json({ duplicate: true, acknowledged: true, eventId: normalized.eventId }, 200);
+          }
+        } else {
+          return json({ error: 'Failed to persist webhook event' }, 500);
+        }
+      }
+    }
   }
 
-  const entity = payload.payload?.payment?.entity;
-  if (!entity?.order_id || !entity?.id) {
+  async function markInboxStatus(
+    status: 'processed' | 'ignored' | 'failed',
+    errorMessage?: string,
+  ): Promise<void> {
+    if (typeof inbox.from !== 'function') return;
+    const tbl = inbox.from('payment_webhook_events');
+    if (!tbl || typeof tbl.update !== 'function') return;
+    const q = tbl.update({
+      processing_status: status,
+      error_message: errorMessage ?? null,
+      processed_at: status === 'failed' ? null : new Date().toISOString(),
+    });
+    const r = q.eq('gateway_event_id', normalized.eventId);
+    if (status === 'failed' && r && typeof (r as { in?: unknown }).in === 'function') {
+      await (r as { in: (c: string, v: unknown[]) => Promise<unknown> }).in('processing_status', [
+        'received',
+        'processing',
+        'failed',
+      ]);
+    } else if (r && typeof (r as Promise<unknown>).then === 'function') {
+      await (r as unknown as Promise<unknown>);
+    }
+  }
+
+  // Handle payment.failed safely: update ONLY active ('initiated'/'authorized') attempts,
+  // never overwrite captured/refunded payments, and never post financial ledger entries.
+  if (normalized.eventType === 'payment.failed') {
+    if (normalized.gatewayOrderId && typeof inbox.from === 'function') {
+      const payTbl = inbox.from('payments');
+      if (payTbl && typeof payTbl.update === 'function') {
+        const q = payTbl
+          .update({
+            status: 'failed',
+            failed_at: new Date().toISOString(),
+            gateway_payment_id: normalized.gatewayPaymentId,
+          })
+          .eq('gateway_name', gatewayName);
+        if (q.eq) {
+          const q2 = q.eq('gateway_order_id', normalized.gatewayOrderId);
+          if (q2.in) {
+            await q2.in('status', ['initiated', 'authorized']);
+          }
+        }
+      }
+    }
+    await markInboxStatus('processed');
+    return json(
+      {
+        acknowledged: true,
+        event: 'payment.failed',
+        gatewayOrderId: normalized.gatewayOrderId,
+        gatewayPaymentId: normalized.gatewayPaymentId,
+      },
+      200,
+    );
+  }
+
+  // Defer refund.* events in F2 (no live refund execution)
+  if (normalized.eventType !== 'payment.captured') {
+    await markInboxStatus('ignored');
+    return json({ ignored: true, event: normalized.eventType ?? null }, 200);
+  }
+
+  if (!normalized.gatewayOrderId || !normalized.gatewayPaymentId) {
+    await markInboxStatus('failed', 'Missing payment order_id or id');
     return json({ error: 'Malformed webhook payload: missing payment order_id or id' }, 400);
   }
-  if (typeof entity.amount !== 'number' || !Number.isInteger(entity.amount) || entity.amount <= 0) {
+  if (
+    typeof normalized.amountPaise !== 'number' ||
+    !Number.isInteger(normalized.amountPaise) ||
+    normalized.amountPaise <= 0
+  ) {
+    await markInboxStatus('failed', 'Amount must be positive integer in paise');
     return json({ error: 'Malformed webhook payload: amount must be a positive integer in paise' }, 400);
   }
 
-  const gatewayName = deps.getEnv('PAYMENT_GATEWAY_NAME') ?? 'razorpay';
-  const currency = (entity.currency ?? 'INR').toUpperCase();
-  const gatewayStatus = entity.status ?? 'captured';
-
-  const adminClient = deps.createAdminClient();
   const { data, error } = await adminClient.rpc('process_payment_capture', {
     p_gateway_name: gatewayName,
-    p_gateway_order_id: entity.order_id,
-    p_gateway_payment_id: entity.id,
-    p_amount_paise: entity.amount,
-    p_currency: currency,
-    p_gateway_status: gatewayStatus,
-    p_gateway_response: entity,
-    p_payment_method: entity.method ?? null,
+    p_gateway_order_id: normalized.gatewayOrderId,
+    p_gateway_payment_id: normalized.gatewayPaymentId,
+    p_amount_paise: normalized.amountPaise,
+    p_currency: normalized.currency,
+    p_gateway_status: normalized.status || 'captured',
+    p_gateway_response: normalized.sanitizedPayload,
+    p_payment_method: normalized.method,
     p_actor_user_id: null,
   });
 
   if (error) {
+    await markInboxStatus('failed', error.message);
     const isConflict = /amount mismatch|currency mismatch|different gateway_payment_id/i.test(error.message);
     return json({ error: error.message }, isConflict ? 409 : 500);
   }
@@ -132,16 +237,20 @@ export async function handlePaymentsWebhook(
     payment_id?: string;
     order_id?: string;
     journal_id?: string;
+    late_capture?: boolean;
     exception_oversold?: boolean;
     reason?: string;
   };
 
   if (res.ok === false) {
+    await markInboxStatus('failed', res.reason ?? 'payment_not_captured');
     if (res.found === false || res.reason === 'payment_not_found') {
       return json({ error: 'Matching payment not found', reason: res.reason }, 404);
     }
     return json({ error: 'Payment not captured', reason: res.reason ?? 'unknown' }, 422);
   }
+
+  await markInboxStatus('processed');
 
   if (res.idempotent) {
     return json(
@@ -160,6 +269,7 @@ export async function handlePaymentsWebhook(
       paymentId: res.payment_id,
       orderId: res.order_id,
       journalId: res.journal_id,
+      lateCapture: Boolean(res.late_capture),
       exceptionOversold: Boolean(res.exception_oversold),
     },
     200,

@@ -1,20 +1,18 @@
 // =============================================================================
-// Supabase Edge Function: payments-create-order
-// Creates a regulated payment gateway checkout order (NO stored-value wallet).
-// Secrets (set via `supabase secrets set`):
-//   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, PAYMENT_GATEWAY_KEY_ID,
-//   PAYMENT_GATEWAY_KEY_SECRET, PAYMENT_GATEWAY_NAME (default: razorpay)
+// Supabase Edge Function: payments-create-order (Batch F2)
+// Uses F1 `initiate_payment_attempt()` RPC (ZERO direct inserts into payments)
+// and provider-independent `PaymentGatewayAdapter` (Razorpay sandbox-ready).
+// Credentials remain absent by default; wallet remains disabled (403).
 // =============================================================================
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.50.0';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { corsHeaders, handleCorsOptions } from '../_shared/cors.ts';
+import { RazorpayAdapter } from '../_shared/razorpay-adapter.ts';
 
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+  const preflight = handleCorsOptions(req);
+  if (preflight) return preflight;
+  if (req.method !== 'POST') {
+    return new Response('Method Not Allowed', { status: 405, headers: corsHeaders });
   }
 
   try {
@@ -29,9 +27,9 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
     const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
-    const gatewayName = Deno.env.get('PAYMENT_GATEWAY_NAME') ?? 'razorpay';
-    const gatewayKeyId = Deno.env.get('PAYMENT_GATEWAY_KEY_ID');
-    const gatewayKeySecret = Deno.env.get('PAYMENT_GATEWAY_KEY_SECRET');
+    const keyId = Deno.env.get('RAZORPAY_KEY_ID') ?? Deno.env.get('PAYMENT_GATEWAY_KEY_ID') ?? '';
+    const keySecret = Deno.env.get('RAZORPAY_KEY_SECRET') ?? Deno.env.get('PAYMENT_GATEWAY_KEY_SECRET') ?? '';
+    const webhookSecret = Deno.env.get('RAZORPAY_WEBHOOK_SECRET') ?? Deno.env.get('PAYMENT_GATEWAY_WEBHOOK_SECRET') ?? '';
 
     const userClient = createClient(supabaseUrl, anonKey, {
       global: { headers: { Authorization: authHeader } },
@@ -47,7 +45,11 @@ Deno.serve(async (req) => {
       });
     }
 
-    const body = (await req.json()) as { orderId?: string; paymentMethod?: string };
+    const body = (await req.json()) as {
+      orderId?: string;
+      idempotencyKey?: string;
+      paymentMethod?: string;
+    };
     if (!body.orderId) {
       return new Response(JSON.stringify({ error: 'orderId is required' }), {
         status: 400,
@@ -66,7 +68,7 @@ Deno.serve(async (req) => {
     const adminClient = createClient(supabaseUrl, serviceKey);
     const { data: order, error: orderErr } = await adminClient
       .from('orders')
-      .select('id, order_number, customer_id, grand_total_inr, status, customers!inner(user_id)')
+      .select('id, order_number, customer_id, status, customers!inner(user_id)')
       .eq('id', body.orderId)
       .single();
 
@@ -86,81 +88,68 @@ Deno.serve(async (req) => {
       });
     }
 
-    if (order.status !== 'pending_payment') {
-      return new Response(JSON.stringify({ error: `Order is already in status ${order.status}` }), {
-        status: 409,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    const adapter = new RazorpayAdapter({ keyId, keySecret, webhookSecret });
+    const idemKey = body.idempotencyKey?.trim() || `pay_${order.id}_${Date.now()}`;
 
-    // Batch D2 gate: block payment unless all seller decisions completed & latest revision confirmed
-    const { data: gateData, error: gateErr } = await adminClient.rpc('is_order_payment_allowed', {
+    // F1 authoritative attempt creation (never accepts client amount; enforces revision & lock)
+    const { data: attemptData, error: attemptErr } = await adminClient.rpc('initiate_payment_attempt', {
       p_order_id: order.id,
+      p_idempotency_key: idemKey,
+      p_payment_method: body.paymentMethod ?? 'upi',
+      p_gateway_name: adapter.configured ? adapter.providerName : 'sandbox_unconfigured',
+      p_ttl_minutes: 30,
     });
-    const gate = gateData as { allowed?: boolean; reason?: string; payable_amount_inr?: number } | null;
-    if (gateErr || !gate?.allowed) {
+
+    if (attemptErr || !attemptData) {
       return new Response(
-        JSON.stringify({
-          error: 'Payment blocked until fulfilment decisions and any required customer revision confirmation are complete.',
-          reason: gate?.reason ?? gateErr?.message ?? 'payment_gate_blocked',
-        }),
+        JSON.stringify({ error: attemptErr?.message ?? 'Unable to initiate payment attempt.' }),
         { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
       );
     }
-    const payableAmountInr = Number(gate.payable_amount_inr ?? order.grand_total_inr);
+
+    const attempt = attemptData as {
+      payment_id: string;
+      order_id: string;
+      revision_id: string | null;
+      amount_inr: number;
+      status: string;
+      idempotent: boolean;
+    };
 
     let gatewayOrderId: string | null = null;
-    if (gatewayName === 'razorpay' && gatewayKeyId && gatewayKeySecret) {
-      const credentials = btoa(`${gatewayKeyId}:${gatewayKeySecret}`);
-      const gwRes = await fetch('https://api.razorpay.com/v1/orders', {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${credentials}`,
-          'Content-Type': 'application/json',
+    if (adapter.configured && !attempt.idempotent) {
+      const gwOrder = await adapter.createGatewayOrder({
+        amountInr: Number(attempt.amount_inr),
+        currency: 'INR',
+        receipt: String(order.order_number ?? attempt.payment_id).slice(0, 40),
+        notes: {
+          plaz_order_id: attempt.order_id,
+          plaz_payment_id: attempt.payment_id,
         },
-        body: JSON.stringify({
-          amount: Math.round(payableAmountInr * 100),
-          currency: 'INR',
-          receipt: order.order_number,
-        }),
       });
-      if (!gwRes.ok) {
-        const text = await gwRes.text();
-        return new Response(JSON.stringify({ error: 'Payment gateway error', details: text }), {
-          status: 502,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
-      const gwData = (await gwRes.json()) as { id: string };
-      gatewayOrderId = gwData.id;
+      gatewayOrderId = gwOrder.gatewayOrderId;
+      await adminClient
+        .from('payments')
+        .update({ gateway_order_id: gatewayOrderId })
+        .eq('id', attempt.payment_id);
     }
 
-    const { data: payment, error: payErr } = await adminClient
-      .from('payments')
-      .insert({
-        order_id: order.id,
-        customer_id: order.customer_id,
-        gateway_name: gatewayName,
-        gateway_order_id: gatewayOrderId,
-        payment_method: body.paymentMethod ?? 'upi',
-        amount_inr: payableAmountInr,
-        status: 'initiated',
-      })
-      .select('id, gateway_name, gateway_order_id, amount_inr, currency, status')
-      .single();
-
-    if (payErr) {
-      return new Response(JSON.stringify({ error: payErr.message }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
+    // Return ONLY public checkout details (never secrets or raw provider payloads)
     return new Response(
       JSON.stringify({
-        payment,
-        gatewayConfigured: Boolean(gatewayKeyId && gatewayKeySecret),
-        gatewayKeyId: gatewayKeyId ?? null,
+        payment: {
+          id: attempt.payment_id,
+          order_id: attempt.order_id,
+          revision_id: attempt.revision_id,
+          amount_inr: Number(attempt.amount_inr),
+          currency: 'INR',
+          status: attempt.status,
+          gateway_name: adapter.configured ? adapter.providerName : 'sandbox_unconfigured',
+          gateway_order_id: gatewayOrderId,
+          idempotent: attempt.idempotent,
+        },
+        gatewayConfigured: adapter.configured,
+        publicKeyId: adapter.configured ? keyId : null,
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
     );

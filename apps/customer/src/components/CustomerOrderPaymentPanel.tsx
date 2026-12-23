@@ -1,0 +1,138 @@
+'use client';
+
+import { useState } from 'react';
+import { CreditCard, Lock, RefreshCw } from 'lucide-react';
+import {
+  checkOrderPaymentEligibility,
+  createBrowserSupabaseClient,
+  initiateCustomerOrderPayment,
+  type CustomerPaymentSummary,
+} from '@plaz/api';
+
+interface Props {
+  orderId: string;
+  orderStatus: string;
+  payment?: CustomerPaymentSummary;
+  onRefresh: () => Promise<void>;
+}
+
+export function CustomerOrderPaymentPanel({ orderId, orderStatus, payment, onRefresh }: Props) {
+  const [busy, setBusy] = useState(false);
+  const [eligibilityMsg, setEligibilityMsg] = useState<string | null>(null);
+  const [payableAmount, setPayableAmount] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [idemKey, setIdemKey] = useState(() => `cust_${orderId.slice(0, 8)}_${Date.now()}`);
+
+  const isPaid = payment?.status === 'captured' || payment?.status === 'partially_refunded' || payment?.status === 'refunded';
+  const isCancelled = orderStatus === 'cancelled';
+  const isPendingPayment = orderStatus === 'pending_payment' && !isPaid;
+
+  async function checkAndPay() {
+    if (busy) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+
+    const elig = await checkOrderPaymentEligibility(supabase, orderId);
+    if (elig.error || !elig.data?.allowed) {
+      setBusy(false);
+      setEligibilityMsg(elig.data?.reason ?? elig.error ?? 'Order is not eligible for payment.');
+      return;
+    }
+
+    setPayableAmount(elig.data.payable_amount_inr ?? null);
+    const res = await initiateCustomerOrderPayment(supabase, orderId, idemKey, 'upi');
+    setBusy(false);
+    if (res.error || !res.data) {
+      setError(res.error ?? 'Unable to initiate payment.');
+      return;
+    }
+
+    if (!res.data.gatewayConfigured) {
+      setStatusMsg(
+        `Payment attempt initiated for ₹${res.data.payment.amount_inr.toFixed(2)} (sandbox gateway credentials not configured in this local environment).`,
+      );
+    } else {
+      setStatusMsg(
+        `Gateway order ${res.data.payment.gateway_order_id ?? 'pending'} prepared for ₹${res.data.payment.amount_inr.toFixed(2)}.`,
+      );
+    }
+    await onRefresh();
+  }
+
+  function retryWithNewKey() {
+    setIdemKey(`cust_${orderId.slice(0, 8)}_${Date.now()}`);
+    setError(null);
+    setStatusMsg(null);
+    setEligibilityMsg(null);
+  }
+
+  if (isCancelled) {
+    return (
+      <div className="rounded border border-white/10 bg-white/5 p-2 text-[11px] text-slate-400">
+        Payment disabled: order is cancelled.
+      </div>
+    );
+  }
+
+  if (isPaid) {
+    return (
+      <div className="rounded border border-emerald-400/25 bg-emerald-500/10 p-2 text-[11px] text-emerald-100">
+        Payment status: <strong>{payment?.status}</strong> ({payment?.gateway_name})
+      </div>
+    );
+  }
+
+  if (!isPendingPayment) return null;
+
+  return (
+    <div className="space-y-2 rounded border border-sky-400/20 bg-sky-500/5 p-2.5 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-sky-100">
+          <Lock className="h-3.5 w-3.5" />
+          <span>
+            {payment?.status === 'failed'
+              ? 'Previous payment failed. You may retry safely.'
+              : payment?.status === 'initiated'
+                ? 'Payment attempt pending confirmation.'
+                : 'Authoritative server-verified checkout.'}
+          </span>
+        </span>
+        <div className="flex items-center gap-2">
+          {payment?.status === 'failed' && (
+            <button
+              type="button"
+              onClick={retryWithNewKey}
+              className="rounded border border-white/15 bg-white/5 px-2 py-1 text-slate-200 hover:bg-white/10"
+            >
+              Reset Attempt
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void checkAndPay()}
+            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            {busy ? (
+              <>
+                <RefreshCw className="h-3 w-3 animate-spin" /> Checking...
+              </>
+            ) : (
+              <>
+                <CreditCard className="h-3 w-3" />
+                {payableAmount !== null ? `Pay ₹${payableAmount.toFixed(2)}` : 'Pay Now'}
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+      {eligibilityMsg && <div className="text-amber-200">Payment not ready: {eligibilityMsg}</div>}
+      {error && <div className="text-rose-200">{error}</div>}
+      {statusMsg && <div className="text-emerald-200">{statusMsg}</div>}
+    </div>
+  );
+}

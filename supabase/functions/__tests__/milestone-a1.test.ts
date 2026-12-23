@@ -194,7 +194,9 @@ describe('payments-webhook handler', () => {
     });
     expect(r2.status).toBe(200);
     expect(await r2.json()).toEqual({ idempotent: true, paymentId: 'p-1', orderId: 'o-1' });
-    expect(fromSpy).not.toHaveBeenCalled();
+    // F1/F2: webhook inbox writes strictly to payment_webhook_events; zero direct writes to payments/orders/ledger
+    const tables = fromSpy.mock.calls.map((c) => c[0]);
+    expect(tables.every((t) => t === 'payment_webhook_events')).toBe(true);
   });
 
   it('maps mismatch to 409 and unknown payment to 404', async () => {

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AlertTriangle, PackageCheck, RefreshCw, Truck } from 'lucide-react';
 import { CustomerDeliveryPodPanel } from '@/components/CustomerDeliveryPodPanel';
+import { CustomerOrderPaymentPanel } from '@/components/CustomerOrderPaymentPanel';
 import { CustomerOrderRevisions } from '@/components/CustomerOrderRevisions';
 import {
   createBrowserSupabaseClient,
@@ -216,6 +217,13 @@ export default function OrdersPage() {
                     ))}
                   </div>
                 )}
+
+                <CustomerOrderPaymentPanel
+                  orderId={ord.id}
+                  orderStatus={ord.status}
+                  payment={pay}
+                  onRefresh={load}
+                />
 
                 <CustomerDeliveryPodPanel
                   orderId={ord.id}
