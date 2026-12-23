@@ -9,6 +9,7 @@ import { ReplacementSimulator } from '@/components/ReplacementSimulator';
 import { OfferCapacitySimulator } from '@/components/OfferCapacitySimulator';
 import { DocumentViewerPanel } from '@/components/DocumentViewerDrawer';
 import { AdminDeliveryComplaintsPanel } from '@/components/AdminDeliveryComplaintsPanel';
+import { AdminFinanceOverviewPanel } from '@/components/AdminFinanceOverviewPanel';
 import { AdminFulfilmentExceptionsPanel } from '@/components/AdminFulfilmentExceptionsPanel';
 import { AdminKycReviewPanel } from '@/components/AdminKycReviewPanel';
 import { AdminLogisticsOpsPanel } from '@/components/AdminLogisticsOpsPanel';
@@ -226,6 +227,7 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
       )}
       {item.slug === 'hubs' && <AdminLogisticsOpsPanel mode="hub" />}
       {item.slug === 'disputes' && <AdminDeliveryComplaintsPanel />}
+      {item.slug === 'settlements' && <AdminFinanceOverviewPanel />}
       {item.slug === 'reports' && (
         <div className="space-y-4">
           <AdminPaymentsControlPanel />
