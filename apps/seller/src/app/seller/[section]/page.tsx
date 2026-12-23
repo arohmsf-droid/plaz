@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import type { OfferStatus } from '@plaz/types';
 import { convertPackUnitsToBase, evaluateOfferReservation } from '@plaz/business-logic';
 import { MediaUploader } from '@/components/MediaUploader';
+import { SellerProfileCard } from '@/components/SellerProfileCard';
 import { SellerSectionLivePanel } from '@/components/SellerSectionLivePanel';
 
 const SECTION_META: Record<string, { title: string; desc: string; tables: string[] }> = {
@@ -129,11 +130,14 @@ export default function SellerSectionPage() {
       )}
 
       {slug === 'profile' && (
-        <MediaUploader
-          mode="seller_media"
-          title="Upload Storefront, Farm, Kitchen, Machinery & Hygiene Media"
-          allowPdf={false}
-        />
+        <div className="space-y-4">
+          <SellerProfileCard />
+          <MediaUploader
+            mode="seller_media"
+            title="Upload Storefront, Farm, Kitchen, Machinery & Hygiene Media"
+            allowPdf={false}
+          />
+        </div>
       )}
 
       {slug === 'products' && (
