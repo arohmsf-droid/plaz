@@ -14,12 +14,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en">
       <body className="plaz-dot-bg flex min-h-screen flex-col">
         <header className="sticky top-0 z-30 border-b border-white/10 bg-plaz-navy-950/85 backdrop-blur-md">
-          <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-            <Link href="/" className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-sky-400 text-sm font-bold text-white">
+          <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-2 overflow-hidden px-3 sm:gap-4 sm:px-6">
+            <Link href="/" className="flex shrink-0 items-center gap-2">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-blue-500 to-sky-400 text-sm font-bold text-white">
                 P
               </div>
-              <div className="leading-tight">
+              <div className="hidden leading-tight sm:block">
                 <div className="text-base font-semibold tracking-wide text-white">PLAZ</div>
                 <div className="flex items-center gap-1 text-[10px] text-sky-300">
                   <ShieldCheck className="h-3 w-3" />
@@ -28,32 +28,32 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </div>
             </Link>
 
-            <nav className="hidden items-center gap-5 text-xs font-medium text-slate-300 md:flex">
-              <Link href="/" className="hover:text-white">Discover</Link>
-              <Link href="/orders" className="inline-flex items-center gap-1 hover:text-white">
+            <nav className="hidden items-center gap-4 text-xs font-medium text-slate-300 lg:flex">
+              <Link href="/" className="whitespace-nowrap hover:text-white">Discover</Link>
+              <Link href="/orders" className="inline-flex items-center gap-1 whitespace-nowrap hover:text-white">
                 <Package className="h-3.5 w-3.5" /> Orders
               </Link>
-              <Link href="/subscriptions" className="inline-flex items-center gap-1 hover:text-white">
+              <Link href="/subscriptions" className="inline-flex items-center gap-1 whitespace-nowrap hover:text-white">
                 <Repeat className="h-3.5 w-3.5" /> Subscriptions
               </Link>
-              <Link href="/addresses" className="inline-flex items-center gap-1 hover:text-white">
+              <Link href="/addresses" className="inline-flex items-center gap-1 whitespace-nowrap hover:text-white">
                 <MapPin className="h-3.5 w-3.5" /> Addresses
               </Link>
-              <Link href="/support" className="inline-flex items-center gap-1 hover:text-white">
+              <Link href="/support" className="inline-flex items-center gap-1 whitespace-nowrap hover:text-white">
                 <HelpCircle className="h-3.5 w-3.5" /> Support
               </Link>
-              <Link href="/knowledge" className="hover:text-white">
+              <Link href="/knowledge" className="whitespace-nowrap hover:text-white">
                 Guidance
               </Link>
             </nav>
 
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <Link
                 href="/cart"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-white/10"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-100 hover:bg-white/10 sm:px-3"
               >
                 <ShoppingCart className="h-3.5 w-3.5" />
-                Cart
+                <span className="hidden sm:inline">Cart</span>
               </Link>
               <CustomerAuthNav />
             </div>

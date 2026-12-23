@@ -21,9 +21,10 @@ interface AdminShellProps {
   children: React.ReactNode;
   isPreviewMode: boolean;
   userEmail: string | null;
+  userRoles?: string[];
 }
 
-export function AdminShell({ children, isPreviewMode, userEmail }: AdminShellProps) {
+export function AdminShell({ children, isPreviewMode, userEmail, userRoles = [] }: AdminShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
@@ -201,15 +202,25 @@ export function AdminShell({ children, isPreviewMode, userEmail }: AdminShellPro
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             {isPreviewMode ? (
               <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-3 py-1 text-[11px] font-semibold text-amber-200">
                 DEV UI Preview • No Live Data
               </span>
             ) : (
-              <span className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-200">
-                {userEmail ?? 'Authenticated Admin'}
-              </span>
+              <>
+                {userRoles[0] && (
+                  <span
+                    data-testid="admin-role-badge"
+                    className="hidden rounded-full border border-sky-400/30 bg-sky-500/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-sky-200 sm:inline-flex"
+                  >
+                    {userRoles[0].replace(/_/g, ' ')}
+                  </span>
+                )}
+                <span className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-200">
+                  {userEmail ?? 'Authenticated Admin'}
+                </span>
+              </>
             )}
           </div>
         </header>

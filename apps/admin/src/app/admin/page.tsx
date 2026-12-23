@@ -2,15 +2,12 @@ import Link from 'next/link';
 import {
   ArrowRight,
   CheckCircle2,
-  ClipboardCheck,
   Database,
   Lock,
-  Package,
   ShieldCheck,
-  Store,
-  Truck,
 } from 'lucide-react';
 import { isSupabaseConfigured } from '@plaz/api';
+import { AdminDashboardKPIs } from '@/components/AdminDashboardKPIs';
 
 const LAUNCH_CATEGORIES = [
   { name: 'Snacks', slug: 'snacks', coldChain: false, fssai: true },
@@ -42,33 +39,6 @@ const PHASE_STATUS = [
 
 export default function AdminDashboardPage() {
   const connected = isSupabaseConfigured();
-
-  const kpiCards = [
-    {
-      label: 'Verified Sellers',
-      value: connected ? '0' : '—',
-      sub: connected ? 'Connected • Ready for Phase 2' : 'Awaiting Supabase connection',
-      icon: Store,
-    },
-    {
-      label: 'Pending Verifications',
-      value: connected ? '0' : '—',
-      sub: connected ? 'KYC, FSSAI & lab queue' : 'Awaiting Supabase connection',
-      icon: ClipboardCheck,
-    },
-    {
-      label: 'Approved Products',
-      value: connected ? '0' : '—',
-      sub: connected ? 'Across 4 launch categories' : 'Awaiting Supabase connection',
-      icon: Package,
-    },
-    {
-      label: 'Active Shipments',
-      value: connected ? '0' : '—',
-      sub: connected ? 'Hub-and-spoke network' : 'Awaiting Supabase connection',
-      icon: Truck,
-    },
-  ];
 
   return (
     <div className="space-y-6">
@@ -112,25 +82,7 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* KPI Cards */}
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {kpiCards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <div key={card.label} className="plaz-panel p-5">
-              <div className="flex items-start justify-between">
-                <span className="text-xs font-medium text-slate-400">{card.label}</span>
-                <div className="rounded-lg border border-white/10 bg-white/5 p-2 text-sky-300">
-                  <Icon className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="mt-3 text-3xl font-semibold tracking-tight text-white">
-                {card.value}
-              </div>
-              <p className="mt-1.5 text-[11px] text-slate-400">{card.sub}</p>
-            </div>
-          );
-        })}
-      </section>
+      <AdminDashboardKPIs />
 
       {/* Main Grid */}
       <section className="grid gap-6 lg:grid-cols-3">

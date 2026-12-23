@@ -13,6 +13,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     cookieStore.get(DEV_PREVIEW_COOKIE)?.value === '1';
 
   let userEmail: string | null = null;
+  let userRoles: string[] = [];
   if (supabaseConfigured) {
     const supabase = await createServerSupabaseClient();
     if (supabase) {
@@ -20,11 +21,20 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         data: { user },
       } = await supabase.auth.getUser();
       userEmail = user?.email ?? null;
+      if (user?.id) {
+        const { data: roleRows } = await supabase
+          .from('user_roles')
+          .select('role')
+          .eq('user_id', user.id);
+        userRoles = (roleRows ?? [])
+          .map((r) => String((r as { role?: string }).role ?? ''))
+          .filter(Boolean);
+      }
     }
   }
 
   return (
-    <AdminShell isPreviewMode={isPreviewMode} userEmail={userEmail}>
+    <AdminShell isPreviewMode={isPreviewMode} userEmail={userEmail} userRoles={userRoles}>
       {children}
     </AdminShell>
   );

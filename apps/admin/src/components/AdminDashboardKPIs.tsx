@@ -1,0 +1,127 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { ClipboardCheck, Package, Store, Truck } from 'lucide-react';
+import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
+
+interface AdminKpiState {
+  verifiedSellers: number;
+  pendingVerifications: number;
+  approvedProducts: number;
+  activeShipments: number;
+}
+
+export function AdminDashboardKPIs() {
+  const connected = isSupabaseConfigured();
+  const [loading, setLoading] = useState(connected);
+  const [error, setError] = useState<string | null>(null);
+  const [kpis, setKpis] = useState<AdminKpiState | null>(null);
+
+  useEffect(() => {
+    if (!connected) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) {
+      setLoading(false);
+      return;
+    }
+
+    let active = true;
+    void (async () => {
+      try {
+        const [activeSellersRes, pendingSellersRes, approvedProductsRes, activeShipmentsRes] =
+          await Promise.all([
+            supabase
+              .from('sellers')
+              .select('id', { count: 'exact', head: true })
+              .eq('status', 'active'),
+            supabase
+              .from('sellers')
+              .select('id', { count: 'exact', head: true })
+              .eq('status', 'pending'),
+            supabase
+              .from('products')
+              .select('id', { count: 'exact', head: true })
+              .eq('approval_status', 'approved')
+              .eq('lifecycle_status', 'published')
+              .eq('is_active', true),
+            supabase
+              .from('logistics_shipments')
+              .select('id', { count: 'exact', head: true })
+              .not('status', 'in', '(delivered,cancelled,returned_to_seller)'),
+          ]);
+
+        if (!active) return;
+        setKpis({
+          verifiedSellers: activeSellersRes.count ?? 0,
+          pendingVerifications: pendingSellersRes.count ?? 0,
+          approvedProducts: approvedProductsRes.count ?? 0,
+          activeShipments: activeShipmentsRes.count ?? 0,
+        });
+      } catch (err) {
+        if (active) setError((err as Error).message);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [connected]);
+
+  const kpiCards = [
+    {
+      label: 'Verified Sellers',
+      value: !connected ? '—' : loading ? '…' : String(kpis?.verifiedSellers ?? 0),
+      sub: connected ? 'Active sellers in public.sellers' : 'Awaiting Supabase connection',
+      icon: Store,
+    },
+    {
+      label: 'Pending Verifications',
+      value: !connected ? '—' : loading ? '…' : String(kpis?.pendingVerifications ?? 0),
+      sub: connected ? 'Pending sellers awaiting review' : 'Awaiting Supabase connection',
+      icon: ClipboardCheck,
+    },
+    {
+      label: 'Approved Products',
+      value: !connected ? '—' : loading ? '…' : String(kpis?.approvedProducts ?? 0),
+      sub: connected ? 'Approved, published & active' : 'Awaiting Supabase connection',
+      icon: Package,
+    },
+    {
+      label: 'Active Shipments',
+      value: !connected ? '—' : loading ? '…' : String(kpis?.activeShipments ?? 0),
+      sub: connected ? 'Hub-and-spoke network' : 'Awaiting Supabase connection',
+      icon: Truck,
+    },
+  ];
+
+  return (
+    <section className="space-y-2">
+      {error && (
+        <div className="rounded-lg border border-rose-400/30 bg-rose-500/10 p-2.5 text-xs text-rose-100">
+          Unable to load live admin metrics: {error}
+        </div>
+      )}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {kpiCards.map((card) => {
+          const Icon = card.icon;
+          return (
+            <div key={card.label} className="plaz-panel p-5">
+              <div className="flex items-start justify-between">
+                <span className="text-xs font-medium text-slate-400">{card.label}</span>
+                <div className="rounded-lg border border-white/10 bg-white/5 p-2 text-sky-300">
+                  <Icon className="h-4 w-4" />
+                </div>
+              </div>
+              <div className="mt-3 text-3xl font-semibold tracking-tight text-white">
+                {card.value}
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-400">{card.sub}</p>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

@@ -1,16 +1,8 @@
 import Link from 'next/link';
-import { BadgeCheck, Boxes, FileUp, IndianRupee, ShoppingBag } from 'lucide-react';
-import { isSupabaseConfigured } from '@plaz/api';
+import { FileUp } from 'lucide-react';
+import { SellerDashboardKPIs } from '@/components/SellerDashboardKPIs';
 
 export default function SellerDashboardPage() {
-  const connected = isSupabaseConfigured();
-  const cards = [
-    { label: 'Active Products', value: connected ? '0' : '—', icon: Boxes },
-    { label: 'Pending Orders', value: connected ? '0' : '—', icon: ShoppingBag },
-    { label: 'Verification Status', value: connected ? 'Pending' : '—', icon: BadgeCheck },
-    { label: 'Pending Settlement', value: connected ? '₹0.00' : '—', icon: IndianRupee },
-  ];
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -30,23 +22,7 @@ export default function SellerDashboardPage() {
         </Link>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {cards.map((c) => {
-          const Icon = c.icon;
-          return (
-            <div key={c.label} className="plaz-panel p-5">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>{c.label}</span>
-                <Icon className="h-4 w-4 text-emerald-300" />
-              </div>
-              <div className="mt-3 text-2xl font-semibold text-white">{c.value}</div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                {connected ? 'Live from Supabase' : 'Connect Supabase Cloud for live data'}
-              </p>
-            </div>
-          );
-        })}
-      </div>
+      <SellerDashboardKPIs />
 
       <div className="plaz-panel p-5">
         <h2 className="text-sm font-semibold text-white">Seller Verification Checklist</h2>

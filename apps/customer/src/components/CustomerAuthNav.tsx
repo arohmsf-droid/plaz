@@ -78,11 +78,11 @@ export function CustomerAuthNav() {
   }
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
       <Link
         href="/orders"
         title={email}
-        className="inline-flex max-w-[180px] items-center gap-1.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-100 hover:bg-emerald-500/20"
+        className="inline-flex min-w-0 max-w-[120px] items-center gap-1.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2 py-1.5 text-xs font-medium text-emerald-100 hover:bg-emerald-500/20 sm:max-w-[160px] sm:px-2.5"
       >
         <User className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
         <span className="truncate">{email}</span>
@@ -91,10 +91,10 @@ export function CustomerAuthNav() {
         type="button"
         onClick={() => void handleSignOut()}
         disabled={signingOut}
-        className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
+        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/15 bg-white/5 px-2 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50 sm:px-2.5"
       >
-        <LogOut className="h-3.5 w-3.5" />
-        {signingOut ? 'Signing out...' : 'Sign Out'}
+        <LogOut className="h-3.5 w-3.5 shrink-0" />
+        <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
       </button>
     </div>
   );
