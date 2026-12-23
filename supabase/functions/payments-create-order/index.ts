@@ -77,8 +77,9 @@ Deno.serve(async (req) => {
       });
     }
 
-    const customerOwner = (order as { customers: { user_id: string } }).customers.user_id;
-    if (customerOwner !== user.id) {
+    const customersJoin = order.customers as unknown as { user_id?: string } | { user_id?: string }[] | null;
+    const customerOwner = Array.isArray(customersJoin) ? customersJoin[0]?.user_id : customersJoin?.user_id;
+    if (!customerOwner || customerOwner !== user.id) {
       return new Response(JSON.stringify({ error: 'Forbidden' }), {
         status: 403,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

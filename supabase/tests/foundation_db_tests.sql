@@ -106,6 +106,7 @@ DECLARE
   v_order_a UUID; v_oi_a UUID; v_pay_a UUID; v_ref_a UUID; v_ref_b UUID;
   v_ship_a UUID; v_assign_a UUID;
   v_stl_neg UUID; v_stl_next UUID;
+  v_ist_today DATE := (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE;
   v_know_staff UUID; v_know_pub UUID;
   v_mc_id UUID; v_tag_app UUID; v_notif_a UUID;
   v_cart_a UUID; v_rep_id UUID; v_job1 UUID; v_job2 UUID;
@@ -580,7 +581,8 @@ BEGIN
   );
 
   -- T18: Decision #2 Negative seller settlement -> AUTO on_hold, NO carry-forward, maker-checker & identity-spoof tests!
-  v_j := public.generate_seller_settlement(v_sell_a, CURRENT_DATE, CURRENT_DATE, u_fin, 0, 500.00, 'Prior refund clawback');
+  -- Use explicit Asia/Kolkata business date so UTC/IST day boundary (00:00–05:29 IST) cannot sweep delivered_at=NOW() into T18a or T18e.
+  v_j := public.generate_seller_settlement(v_sell_a, v_ist_today - 1, v_ist_today - 1, u_fin, 0, 500.00, 'Prior refund clawback');
   v_stl_neg := (v_j->>'settlement_id')::UUID;
   PERFORM pg_temp.assert_true(
     (v_j->>'status') = 'on_hold'
@@ -647,7 +649,7 @@ BEGIN
   );
 
   -- Next period starts cleanly at 0 AND prior unresolved negative balance remains historically visible!
-  v_j := public.generate_seller_settlement(v_sell_a, CURRENT_DATE + 1, CURRENT_DATE + 1, u_fin, 0, 0, 'Next clean period');
+  v_j := public.generate_seller_settlement(v_sell_a, v_ist_today + 1, v_ist_today + 1, u_fin, 0, 0, 'Next clean period');
   v_stl_next := (v_j->>'settlement_id')::UUID;
   PERFORM pg_temp.assert_true(
     (v_j->>'net_payout_inr')::NUMERIC = 0
