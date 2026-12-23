@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
-import { Lock, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { Lock, MapPin, ShieldCheck } from 'lucide-react';
 import { calculateCheckoutSummary } from '@plaz/business-logic';
 import {
   createBrowserSupabaseClient,
@@ -23,6 +24,49 @@ export default function CheckoutPage() {
   const [actionLoading, setActionLoading] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [savedAddresses, setSavedAddresses] = useState<
+    Array<{
+      id: string;
+      label: string;
+      recipient_name: string;
+      address_line_1: string;
+      city: string;
+      state: string;
+      postal_code: string;
+      is_default: boolean;
+    }>
+  >([]);
+  const [selectedAddressId, setSelectedAddressId] = useState<string>('');
+
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    let active = true;
+    void (async () => {
+      const { data: userData } = await supabase.auth.getUser();
+      if (!active || !userData.user) return;
+      const { data: cust } = await supabase
+        .from('customers')
+        .select('id')
+        .eq('user_id', userData.user.id)
+        .maybeSingle();
+      if (!active || !cust?.id) return;
+      const { data } = await supabase
+        .from('customer_addresses')
+        .select('id, label, recipient_name, address_line_1, city, state, postal_code, is_default')
+        .eq('customer_id', cust.id)
+        .order('is_default', { ascending: false })
+        .order('created_at', { ascending: false });
+      if (!active || !data) return;
+      setSavedAddresses(data);
+      const preferred = data.find((a) => a.is_default) ?? data[0];
+      if (preferred) setSelectedAddressId(preferred.id);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const summary = calculateCheckoutSummary({
     itemsSubtotalInr: subtotal,
@@ -167,6 +211,37 @@ export default function CheckoutPage() {
               className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
             />
           </label>
+        </div>
+
+        <div className="space-y-2 rounded-lg border border-white/10 bg-plaz-navy-950/60 p-3.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-medium text-white">
+              <MapPin className="h-3.5 w-3.5 text-emerald-400" />
+              <span>Delivery Address</span>
+            </div>
+            <Link href="/addresses" className="text-[11px] text-sky-300 hover:underline">
+              Manage addresses →
+            </Link>
+          </div>
+          {savedAddresses.length === 0 ? (
+            <p className="text-slate-400">
+              No saved addresses yet. Add one under <Link href="/addresses" className="text-sky-300 hover:underline">Addresses</Link>.
+            </p>
+          ) : (
+            <select
+              value={selectedAddressId}
+              onChange={(e) => setSelectedAddressId(e.target.value)}
+              className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/80 px-3 py-2 text-xs text-white"
+            >
+              {savedAddresses.map((addr) => (
+                <option key={addr.id} value={addr.id}>
+                  {addr.label}
+                  {addr.is_default ? ' (Default)' : ''} — {addr.recipient_name}, {addr.address_line_1},{' '}
+                  {addr.city}, {addr.state} {addr.postal_code}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-sky-400/30 bg-sky-500/10 p-3.5 text-xs text-slate-100">
