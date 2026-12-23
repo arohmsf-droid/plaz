@@ -15,7 +15,9 @@ export default function PodPage() {
       setMsg(parsed.error.issues[0]?.message ?? 'Enter the 4–6 digit customer delivery OTP.');
       return;
     }
-    setMsg('POD OTP validated via @plaz/validation. Upload the delivery proof photo below into private bucket `order-evidence`.');
+    setMsg(
+      'OTP format validated via @plaz/validation. Completing delivery requires server-side OTP verification on the active assignment; upload the proof photo below into private bucket `order-evidence`.',
+    );
   }
 
   return (

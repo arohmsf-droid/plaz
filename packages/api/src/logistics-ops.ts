@@ -16,6 +16,211 @@ export type ShipmentStatus =
 
 export type DeliveryAssignmentType = 'pickup' | 'hub_transfer' | 'last_mile';
 
+export type DeliveryAssignmentStatus =
+  | 'assigned'
+  | 'accepted'
+  | 'picked_up'
+  | 'in_transit'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface ShipmentRecord {
+  id: string;
+  tracking_number: string;
+  order_id: string;
+  seller_id: string;
+  origin_hub_id: string | null;
+  destination_hub_id: string | null;
+  scope: string;
+  status: ShipmentStatus;
+  actual_weight_kg: number;
+  origin_received_at: string | null;
+  destination_received_at: string | null;
+  delivered_at: string | null;
+  created_at: string;
+}
+
+export interface ShipmentAssignmentRecord {
+  id: string;
+  shipment_id: string;
+  delivery_partner_id: string;
+  assignment_type: DeliveryAssignmentType;
+  hub_id: string | null;
+  status: DeliveryAssignmentStatus;
+  delivery_otp_verified: boolean;
+  notes: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface ShipmentCustodyEvent {
+  id: string;
+  shipment_id: string;
+  assignment_id: string | null;
+  hub_id: string | null;
+  actor_role: string;
+  from_status: ShipmentStatus | null;
+  to_status: ShipmentStatus;
+  quantity_expected: number | null;
+  quantity_observed: number | null;
+  note: string | null;
+  created_at: string;
+}
+
+export interface EligibleDeliveryPartner {
+  id: string;
+  partner_code: string;
+  vehicle_type: string;
+  status: string;
+  is_available: boolean;
+}
+
+export interface ActiveHubOption {
+  id: string;
+  code: string;
+  name: string;
+  city: string;
+  state: string;
+}
+
+export async function fetchShipmentCustodyEvents(
+  supabase: SupabaseClient,
+  shipmentId: string,
+): Promise<ApiResult<ShipmentCustodyEvent[]>> {
+  const { data, error } = await supabase
+    .from('shipment_custody_events')
+    .select('id, shipment_id, assignment_id, hub_id, actor_role, from_status, to_status, quantity_expected, quantity_observed, note, created_at')
+    .eq('shipment_id', shipmentId)
+    .order('created_at', { ascending: true });
+  if (error) return { data: null, error: error.message };
+  return { data: (data ?? []) as ShipmentCustodyEvent[], error: null };
+}
+
+export async function fetchSellerShipmentsByOrderIds(
+  supabase: SupabaseClient,
+  orderIds: string[],
+): Promise<ApiResult<ShipmentRecord[]>> {
+  if (orderIds.length === 0) return { data: [], error: null };
+  const { data, error } = await supabase
+    .from('logistics_shipments')
+    .select('id, tracking_number, order_id, seller_id, origin_hub_id, destination_hub_id, scope, status, actual_weight_kg, origin_received_at, destination_received_at, delivered_at, created_at')
+    .in('order_id', orderIds)
+    .order('created_at', { ascending: false });
+  if (error) return { data: null, error: error.message };
+  return { data: (data ?? []) as ShipmentRecord[], error: null };
+}
+
+export async function fetchAdminLogisticsQueue(
+  supabase: SupabaseClient,
+): Promise<
+  ApiResult<{
+    shipments: ShipmentRecord[];
+    assignments: ShipmentAssignmentRecord[];
+    partners: EligibleDeliveryPartner[];
+    hubs: ActiveHubOption[];
+  }>
+> {
+  const [shipRes, assignRes, partRes, hubRes] = await Promise.all([
+    supabase
+      .from('logistics_shipments')
+      .select('id, tracking_number, order_id, seller_id, origin_hub_id, destination_hub_id, scope, status, actual_weight_kg, origin_received_at, destination_received_at, delivered_at, created_at')
+      .order('created_at', { ascending: false })
+      .limit(100),
+    supabase
+      .from('delivery_assignments')
+      .select('id, shipment_id, delivery_partner_id, assignment_type, hub_id, status, delivery_otp_verified, notes, created_at, completed_at')
+      .order('created_at', { ascending: false })
+      .limit(200),
+    supabase
+      .from('delivery_partners')
+      .select('id, partner_code, vehicle_type, status, is_available')
+      .eq('status', 'active')
+      .order('partner_code', { ascending: true }),
+    supabase
+      .from('collection_hubs')
+      .select('id, code, name, city, state')
+      .eq('is_active', true)
+      .order('code', { ascending: true }),
+  ]);
+
+  const firstErr = shipRes.error ?? assignRes.error ?? partRes.error ?? hubRes.error;
+  if (firstErr) return { data: null, error: firstErr.message };
+
+  return {
+    data: {
+      shipments: (shipRes.data ?? []) as ShipmentRecord[],
+      assignments: (assignRes.data ?? []) as ShipmentAssignmentRecord[],
+      partners: (partRes.data ?? []) as EligibleDeliveryPartner[],
+      hubs: (hubRes.data ?? []) as ActiveHubOption[],
+    },
+    error: null,
+  };
+}
+
+export async function fetchPartnerActiveWorklist(
+  supabase: SupabaseClient,
+): Promise<
+  ApiResult<{
+    assignments: ShipmentAssignmentRecord[];
+    shipments: ShipmentRecord[];
+    hubs: ActiveHubOption[];
+  }>
+> {
+  const [assignRes, shipRes, hubRes] = await Promise.all([
+    supabase
+      .from('delivery_assignments')
+      .select('id, shipment_id, delivery_partner_id, assignment_type, hub_id, status, delivery_otp_verified, notes, created_at, completed_at')
+      .order('created_at', { ascending: false })
+      .limit(100),
+    supabase
+      .from('logistics_shipments')
+      .select('id, tracking_number, order_id, seller_id, origin_hub_id, destination_hub_id, scope, status, actual_weight_kg, origin_received_at, destination_received_at, delivered_at, created_at')
+      .order('created_at', { ascending: false })
+      .limit(100),
+    supabase
+      .from('collection_hubs')
+      .select('id, code, name, city, state')
+      .eq('is_active', true)
+      .order('code', { ascending: true }),
+  ]);
+
+  const firstErr = assignRes.error ?? shipRes.error ?? hubRes.error;
+  if (firstErr) return { data: null, error: firstErr.message };
+
+  return {
+    data: {
+      assignments: (assignRes.data ?? []) as ShipmentAssignmentRecord[],
+      shipments: (shipRes.data ?? []) as ShipmentRecord[],
+      hubs: (hubRes.data ?? []) as ActiveHubOption[],
+    },
+    error: null,
+  };
+}
+
+/**
+ * Advances a partner's own assignment through safe non-terminal statuses.
+ * Strictly blocks setting `completed` or mutating `delivery_otp_verified` from client code.
+ */
+export async function updatePartnerAssignmentStatus(
+  supabase: SupabaseClient,
+  assignmentId: string,
+  nextStatus: 'accepted' | 'picked_up' | 'in_transit' | 'failed',
+  note?: string,
+): Promise<ApiResult<{ id: string; status: DeliveryAssignmentStatus }>> {
+  const { data, error } = await supabase
+    .from('delivery_assignments')
+    .update({
+      status: nextStatus,
+      notes: note?.trim() || null,
+    })
+    .eq('id', assignmentId)
+    .select('id, status')
+    .single();
+  if (error) return { data: null, error: error.message };
+  return { data: data as { id: string; status: DeliveryAssignmentStatus }, error: null };
+}
+
 export async function sellerMarkShipmentReady(
   supabase: SupabaseClient,
   orderId: string,

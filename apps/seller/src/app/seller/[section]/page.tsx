@@ -12,6 +12,7 @@ import { SellerInventoryManager } from '@/components/SellerInventoryManager';
 import { SellerProductsManager } from '@/components/SellerProductsManager';
 import { SellerProfileCard } from '@/components/SellerProfileCard';
 import { SellerSectionLivePanel } from '@/components/SellerSectionLivePanel';
+import { SellerShipmentsPanel } from '@/components/SellerShipmentsPanel';
 
 const SECTION_META: Record<string, { title: string; desc: string; tables: string[] }> = {
   profile: {
@@ -157,6 +158,8 @@ export default function SellerSectionPage() {
       )}
 
       {slug === 'inventory' && <SellerInventoryManager />}
+
+      {slug === 'orders' && <SellerShipmentsPanel />}
 
       {slug === 'acceptance' && <SellerFulfilmentQueue />}
 

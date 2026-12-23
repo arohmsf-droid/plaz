@@ -8,8 +8,10 @@ import { BadgeEligibilityChecker } from '@/components/BadgeEligibilityChecker';
 import { ReplacementSimulator } from '@/components/ReplacementSimulator';
 import { OfferCapacitySimulator } from '@/components/OfferCapacitySimulator';
 import { DocumentViewerPanel } from '@/components/DocumentViewerDrawer';
+import { AdminDeliveryComplaintsPanel } from '@/components/AdminDeliveryComplaintsPanel';
 import { AdminFulfilmentExceptionsPanel } from '@/components/AdminFulfilmentExceptionsPanel';
 import { AdminKycReviewPanel } from '@/components/AdminKycReviewPanel';
+import { AdminLogisticsOpsPanel } from '@/components/AdminLogisticsOpsPanel';
 import { AdminProductApprovalPanel } from '@/components/AdminProductApprovalPanel';
 import { LiveTableBrowser } from '@/components/LiveTableBrowser';
 import { AdminOperationsPanel } from '@/components/AdminOperationsPanel';
@@ -214,7 +216,14 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
           <DocumentViewerPanel defaultTargetType="product_staging" />
         </div>
       )}
-      {item.slug === 'orders' && <DocumentViewerPanel defaultTargetType="order_evidence" />}
+      {item.slug === 'orders' && (
+        <div className="space-y-4">
+          <AdminLogisticsOpsPanel mode="dispatch" />
+          <DocumentViewerPanel defaultTargetType="order_evidence" />
+        </div>
+      )}
+      {item.slug === 'hubs' && <AdminLogisticsOpsPanel mode="hub" />}
+      {item.slug === 'disputes' && <AdminDeliveryComplaintsPanel />}
 
       <AdminOperationsPanel section={item.slug} />
 
