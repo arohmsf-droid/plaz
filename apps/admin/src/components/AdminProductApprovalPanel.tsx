@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
-import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
+import {
+  createBrowserSupabaseClient,
+  isSupabaseConfigured,
+  reviewSellerProduct,
+  type ProductReviewAction,
+} from '@plaz/api';
 
 interface AdminProductRow {
   id: string;
@@ -50,7 +55,7 @@ export function AdminProductApprovalPanel() {
     void load();
   }, [load]);
 
-  async function decide(row: AdminProductRow, action: 'approve' | 'reject' | 'rereview') {
+  async function decide(row: AdminProductRow, action: ProductReviewAction) {
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return;
     const note = (noteById[row.id] ?? '').trim();
@@ -61,40 +66,16 @@ export function AdminProductApprovalPanel() {
     setBusyId(row.id);
     setError(null);
     setMsg(null);
-    const { data: userData } = await supabase.auth.getUser();
-    const patch =
-      action === 'approve'
-        ? {
-            approval_status: 'approved',
-            lifecycle_status: 'published',
-            is_active: true,
-            requires_rereview: false,
-            approved_by: userData.user?.id ?? null,
-            approved_at: new Date().toISOString(),
-            material_change_note: note || null,
-          }
-        : action === 'reject'
-          ? {
-              approval_status: 'rejected',
-              lifecycle_status: 'rejected',
-              is_active: false,
-              material_change_note: note,
-            }
-          : {
-              approval_status: 'pending',
-              lifecycle_status: 'under_review',
-              is_active: false,
-              requires_rereview: true,
-              material_change_note: note,
-            };
-
-    const { error: uErr } = await supabase.from('products').update(patch).eq('id', row.id);
+    const { data, error: rErr } = await reviewSellerProduct(supabase, row.id, action, note);
     setBusyId(null);
-    if (uErr) {
-      setError(uErr.message);
+    if (rErr || !data) {
+      setError(rErr ?? 'Product review transition failed.');
       return;
     }
-    setMsg(`Product "${row.name}" updated (${action}).`);
+    setNoteById((prev) => ({ ...prev, [row.id]: '' }));
+    setMsg(
+      `Product "${row.name}" updated (${data.approval_status} / ${data.lifecycle_status}, ${data.is_active ? 'active' : 'inactive'}).`,
+    );
     await load();
   }
 

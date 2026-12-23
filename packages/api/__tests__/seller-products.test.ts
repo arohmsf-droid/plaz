@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   createSellerProduct,
   fetchPublicProductById,
+  reviewSellerProduct,
   slugifyProductName,
   validateSellerProductInput,
 } from '../src/seller-products';
@@ -106,5 +107,43 @@ describe('seller-products API contracts (Phase 2 Batch B)', () => {
     await fetchPublicProductById(supabase, 'p-1');
     expect(eqCalls).toContainEqual(['approval_status', 'approved']);
     expect(eqCalls).toContainEqual(['is_active', true]);
+  });
+
+  it('requires >= 5-char note for reject/rereview and invokes review_product RPC', async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: {
+        ok: true,
+        product_id: 'p-1',
+        action: 'approve',
+        approval_status: 'approved',
+        lifecycle_status: 'published',
+        is_active: true,
+        requires_rereview: false,
+        approved_by: 'rev-1',
+        approved_at: '2026-12-23T03:45:00Z',
+        material_change_note: null,
+      },
+      error: null,
+    });
+    const supabase = { rpc } as unknown as SupabaseClient;
+
+    const badReject = await reviewSellerProduct(supabase, 'p-1', 'reject', 'no');
+    expect(badReject.error).toMatch(/min 5 characters/i);
+    expect(rpc).not.toHaveBeenCalled();
+
+    const badRereview = await reviewSellerProduct(supabase, 'p-1', 'rereview', '   ');
+    expect(badRereview.error).toMatch(/min 5 characters/i);
+    expect(rpc).not.toHaveBeenCalled();
+
+    const okApprove = await reviewSellerProduct(supabase, 'p-1', 'approve', '');
+    expect(okApprove.error).toBeNull();
+    expect(okApprove.data?.lifecycle_status).toBe('published');
+    expect(okApprove.data?.is_active).toBe(true);
+    expect(okApprove.data?.requires_rereview).toBe(false);
+    expect(rpc).toHaveBeenCalledWith('review_product', {
+      p_product_id: 'p-1',
+      p_action: 'approve',
+      p_note: null,
+    });
   });
 });

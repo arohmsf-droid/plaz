@@ -32,8 +32,17 @@ const TABLE_VIEWS: Record<
   },
   products: {
     table: 'products',
-    columns: ['id', 'name', 'sku', 'base_price_inr', 'requires_cold_chain', 'approval_status'],
-    action: { column: 'approval_status', approveValue: 'approved', rejectValue: 'rejected' },
+    columns: [
+      'id',
+      'name',
+      'sku',
+      'base_price_inr',
+      'requires_cold_chain',
+      'approval_status',
+      'lifecycle_status',
+      'is_active',
+      'requires_rereview',
+    ],
   },
   categories: {
     table: 'product_categories',

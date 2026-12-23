@@ -301,6 +301,44 @@ export async function fetchPublicProductsByCategorySlug(
   return { data: (data ?? []) as PublicProductRow[], error: null };
 }
 
+export type ProductReviewAction = 'approve' | 'reject' | 'rereview';
+
+export interface ProductReviewResult {
+  ok: boolean;
+  product_id: string;
+  action: ProductReviewAction;
+  approval_status: string;
+  lifecycle_status: string;
+  is_active: boolean;
+  requires_rereview: boolean;
+  approved_by: string | null;
+  approved_at: string | null;
+  material_change_note: string | null;
+}
+
+/** Authorised admin/verifier atomic product review transition via public.review_product RPC. */
+export async function reviewSellerProduct(
+  supabase: SupabaseClient,
+  productId: string,
+  action: ProductReviewAction,
+  note?: string,
+): Promise<ApiResult<ProductReviewResult>> {
+  const trimmedNote = (note ?? '').trim();
+  if ((action === 'reject' || action === 'rereview') && trimmedNote.length < 5) {
+    return {
+      data: null,
+      error: 'Provide a clear review reason (min 5 characters) before rejecting or requesting corrections.',
+    };
+  }
+  const { data, error } = await supabase.rpc('review_product', {
+    p_product_id: productId,
+    p_action: action,
+    p_note: trimmedNote || null,
+  });
+  if (error) return { data: null, error: error.message };
+  return { data: data as ProductReviewResult, error: null };
+}
+
 export async function fetchPublicProductById(
   supabase: SupabaseClient,
   productId: string,
