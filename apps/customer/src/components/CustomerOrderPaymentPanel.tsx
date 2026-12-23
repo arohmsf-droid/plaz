@@ -5,6 +5,7 @@ import { CreditCard, Lock, RefreshCw } from 'lucide-react';
 import {
   checkOrderPaymentEligibility,
   createBrowserSupabaseClient,
+  fetchCustomerPaymentStatus,
   initiateCustomerOrderPayment,
   type CustomerPaymentSummary,
 } from '@plaz/api';
@@ -12,7 +13,7 @@ import {
 interface Props {
   orderId: string;
   orderStatus: string;
-  payment?: CustomerPaymentSummary;
+  payment?: CustomerPaymentSummary & { expires_at?: string | null };
   onRefresh: () => Promise<void>;
 }
 
@@ -20,13 +21,43 @@ export function CustomerOrderPaymentPanel({ orderId, orderStatus, payment, onRef
   const [busy, setBusy] = useState(false);
   const [eligibilityMsg, setEligibilityMsg] = useState<string | null>(null);
   const [payableAmount, setPayableAmount] = useState<number | null>(null);
+  const [serverPaymentStatus, setServerPaymentStatus] = useState<string | null>(null);
+  const [expiresAt, setExpiresAt] = useState<string | null>(payment?.expires_at ?? null);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [idemKey, setIdemKey] = useState(() => `cust_${orderId.slice(0, 8)}_${Date.now()}`);
 
-  const isPaid = payment?.status === 'captured' || payment?.status === 'partially_refunded' || payment?.status === 'refunded';
+  const effectiveStatus = serverPaymentStatus ?? payment?.status ?? null;
+  const isExpired =
+    effectiveStatus === 'initiated' &&
+    expiresAt !== null &&
+    new Date(expiresAt).getTime() <= Date.now();
+  const isPaid =
+    effectiveStatus === 'captured' ||
+    effectiveStatus === 'partially_refunded' ||
+    effectiveStatus === 'refunded';
   const isCancelled = orderStatus === 'cancelled';
   const isPendingPayment = orderStatus === 'pending_payment' && !isPaid;
+  const canRetry = effectiveStatus === 'failed' || isExpired;
+
+  async function refreshStatus() {
+    if (busy) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setBusy(true);
+    setError(null);
+    const res = await fetchCustomerPaymentStatus(supabase, orderId);
+    setBusy(false);
+    if (res.error || !res.data) {
+      setError(res.error ?? 'Unable to refresh payment status.');
+      return;
+    }
+    const pay = res.data.payment as { status?: string; expires_at?: string | null } | null;
+    if (pay?.status) setServerPaymentStatus(pay.status);
+    if (pay?.expires_at) setExpiresAt(pay.expires_at);
+    setStatusMsg(pay?.status ? `Server payment status: ${pay.status}.` : 'No payment attempt initiated yet.');
+    await onRefresh();
+  }
 
   async function checkAndPay() {
     if (busy) return;
@@ -51,9 +82,10 @@ export function CustomerOrderPaymentPanel({ orderId, orderStatus, payment, onRef
       return;
     }
 
+    setServerPaymentStatus(res.data.payment.status);
     if (!res.data.gatewayConfigured) {
       setStatusMsg(
-        `Payment attempt initiated for ₹${res.data.payment.amount_inr.toFixed(2)} (sandbox gateway credentials not configured in this local environment).`,
+        `Payment attempt initiated for ₹${res.data.payment.amount_inr.toFixed(2)} (sandbox gateway credentials not configured locally).`,
       );
     } else {
       setStatusMsg(
@@ -64,6 +96,7 @@ export function CustomerOrderPaymentPanel({ orderId, orderStatus, payment, onRef
   }
 
   function retryWithNewKey() {
+    if (!canRetry) return;
     setIdemKey(`cust_${orderId.slice(0, 8)}_${Date.now()}`);
     setError(null);
     setStatusMsg(null);
@@ -81,7 +114,7 @@ export function CustomerOrderPaymentPanel({ orderId, orderStatus, payment, onRef
   if (isPaid) {
     return (
       <div className="rounded border border-emerald-400/25 bg-emerald-500/10 p-2 text-[11px] text-emerald-100">
-        Payment status: <strong>{payment?.status}</strong> ({payment?.gateway_name})
+        Payment status: <strong>{effectiveStatus}</strong> ({payment?.gateway_name ?? 'verified'})
       </div>
     );
   }
@@ -94,39 +127,42 @@ export function CustomerOrderPaymentPanel({ orderId, orderStatus, payment, onRef
         <span className="inline-flex items-center gap-1.5 text-sky-100">
           <Lock className="h-3.5 w-3.5" />
           <span>
-            {payment?.status === 'failed'
-              ? 'Previous payment failed. You may retry safely.'
-              : payment?.status === 'initiated'
-                ? 'Payment attempt pending confirmation.'
-                : 'Authoritative server-verified checkout.'}
+            {isExpired
+              ? 'Payment attempt expired. You may retry safely.'
+              : effectiveStatus === 'failed'
+                ? 'Previous payment failed. You may retry safely.'
+                : effectiveStatus === 'initiated'
+                  ? `Payment attempt pending confirmation${expiresAt ? ` (expires ${new Date(expiresAt).toLocaleTimeString('en-IN')})` : ''}.`
+                  : 'Authoritative server-verified checkout.'}
           </span>
         </span>
         <div className="flex items-center gap-2">
-          {payment?.status === 'failed' && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void refreshStatus()}
+            className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-2 py-1 text-slate-200 hover:bg-white/10 disabled:opacity-50"
+          >
+            <RefreshCw className={busy ? 'h-3 w-3 animate-spin' : 'h-3 w-3'} />
+            Refresh Status
+          </button>
+          {canRetry && (
             <button
               type="button"
               onClick={retryWithNewKey}
-              className="rounded border border-white/15 bg-white/5 px-2 py-1 text-slate-200 hover:bg-white/10"
+              className="rounded border border-amber-400/30 bg-amber-500/15 px-2 py-1 text-amber-100 hover:bg-amber-500/25"
             >
-              Reset Attempt
+              Retry Payment
             </button>
           )}
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || (effectiveStatus === 'initiated' && !isExpired)}
             onClick={() => void checkAndPay()}
             className="inline-flex items-center gap-1 rounded bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
           >
-            {busy ? (
-              <>
-                <RefreshCw className="h-3 w-3 animate-spin" /> Checking...
-              </>
-            ) : (
-              <>
-                <CreditCard className="h-3 w-3" />
-                {payableAmount !== null ? `Pay ₹${payableAmount.toFixed(2)}` : 'Pay Now'}
-              </>
-            )}
+            <CreditCard className="h-3 w-3" />
+            {payableAmount !== null ? `Pay ₹${payableAmount.toFixed(2)}` : 'Pay Now'}
           </button>
         </div>
       </div>

@@ -83,3 +83,127 @@ export async function verifyCustomerPaymentCallback(
     error: null,
   };
 }
+
+export interface AdminPaymentAttemptRow {
+  id: string;
+  order_id: string;
+  revision_id: string | null;
+  gateway_name: string;
+  gateway_order_id: string | null;
+  payment_method: string | null;
+  amount_inr: number;
+  currency: string;
+  status: string;
+  expires_at: string | null;
+  captured_at: string | null;
+  failed_at: string | null;
+  created_at: string;
+}
+
+export interface ReconciliationExceptionRow {
+  id: string;
+  exception_type: string;
+  severity: string;
+  order_id: string | null;
+  payment_id: string | null;
+  gateway_payment_id: string | null;
+  expected_amount_inr: number | null;
+  observed_amount_inr: number | null;
+  description: string;
+  status: string;
+  resolution_notes: string | null;
+  resolved_at: string | null;
+  created_at: string;
+}
+
+export async function expireStalePaymentAttempts(
+  supabase: SupabaseClient,
+  orderId?: string,
+): Promise<ApiResult<{ ok: boolean; expired_count: number; expired_payment_ids: string[]; executed_at: string }>> {
+  const { data, error } = await supabase.rpc('expire_stale_payment_attempts', {
+    p_order_id: orderId || null,
+  });
+  if (error) return { data: null, error: error.message };
+  return {
+    data: data as { ok: boolean; expired_count: number; expired_payment_ids: string[]; executed_at: string },
+    error: null,
+  };
+}
+
+export async function adminSearchPayments(
+  supabase: SupabaseClient,
+  filters?: { status?: string; orderId?: string; fromDate?: string; toDate?: string },
+): Promise<ApiResult<AdminPaymentAttemptRow[]>> {
+  let query = supabase
+    .from('payments')
+    .select('id, order_id, revision_id, gateway_name, gateway_order_id, payment_method, amount_inr, currency, status, expires_at, captured_at, failed_at, created_at')
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (filters?.status && filters.status !== 'all') {
+    query = query.eq('status', filters.status);
+  }
+  if (filters?.orderId?.trim()) {
+    query = query.eq('order_id', filters.orderId.trim());
+  }
+  if (filters?.fromDate?.trim()) {
+    query = query.gte('created_at', `${filters.fromDate.trim()}T00:00:00.000Z`);
+  }
+  if (filters?.toDate?.trim()) {
+    query = query.lte('created_at', `${filters.toDate.trim()}T23:59:59.999Z`);
+  }
+  const { data, error } = await query;
+  if (error) return { data: null, error: error.message };
+  return { data: (data ?? []) as AdminPaymentAttemptRow[], error: null };
+}
+
+export async function adminFetchOrderPaymentHistory(
+  supabase: SupabaseClient,
+  orderId: string,
+): Promise<ApiResult<AdminPaymentAttemptRow[]>> {
+  const { data, error } = await supabase
+    .from('payments')
+    .select('id, order_id, revision_id, gateway_name, gateway_order_id, payment_method, amount_inr, currency, status, expires_at, captured_at, failed_at, created_at')
+    .eq('order_id', orderId.trim())
+    .order('created_at', { ascending: false });
+  if (error) return { data: null, error: error.message };
+  return { data: (data ?? []) as AdminPaymentAttemptRow[], error: null };
+}
+
+export async function adminFetchReconciliationExceptions(
+  supabase: SupabaseClient,
+  status?: string,
+): Promise<ApiResult<ReconciliationExceptionRow[]>> {
+  let query = supabase
+    .from('reconciliation_exceptions')
+    .select('id, exception_type, severity, order_id, payment_id, gateway_payment_id, expected_amount_inr, observed_amount_inr, description, status, resolution_notes, resolved_at, created_at')
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (status && status !== 'all') {
+    query = query.eq('status', status);
+  }
+  const { data, error } = await query;
+  if (error) return { data: null, error: error.message };
+  return { data: (data ?? []) as ReconciliationExceptionRow[], error: null };
+}
+
+export async function adminResolveReconciliationException(
+  supabase: SupabaseClient,
+  exceptionId: string,
+  status: 'investigating' | 'resolved' | 'waived',
+  resolutionNotes: string,
+): Promise<ApiResult<{ ok: boolean; exception_id: string; from_status: string; to_status: string }>> {
+  const trimmed = resolutionNotes.trim();
+  if (trimmed.length < 10) {
+    return { data: null, error: 'Resolution notes (min 10 characters) are mandatory.' };
+  }
+  const { data, error } = await supabase.rpc('admin_resolve_reconciliation_exception', {
+    p_exception_id: exceptionId,
+    p_status: status,
+    p_resolution_notes: trimmed,
+  });
+  if (error) return { data: null, error: error.message };
+  return {
+    data: data as { ok: boolean; exception_id: string; from_status: string; to_status: string },
+    error: null,
+  };
+}

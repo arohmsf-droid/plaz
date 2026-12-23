@@ -12,6 +12,7 @@ import { AdminDeliveryComplaintsPanel } from '@/components/AdminDeliveryComplain
 import { AdminFulfilmentExceptionsPanel } from '@/components/AdminFulfilmentExceptionsPanel';
 import { AdminKycReviewPanel } from '@/components/AdminKycReviewPanel';
 import { AdminLogisticsOpsPanel } from '@/components/AdminLogisticsOpsPanel';
+import { AdminPaymentsControlPanel } from '@/components/AdminPaymentsControlPanel';
 import { AdminProductApprovalPanel } from '@/components/AdminProductApprovalPanel';
 import { LiveTableBrowser } from '@/components/LiveTableBrowser';
 import { AdminOperationsPanel } from '@/components/AdminOperationsPanel';
@@ -224,6 +225,7 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
       )}
       {item.slug === 'hubs' && <AdminLogisticsOpsPanel mode="hub" />}
       {item.slug === 'disputes' && <AdminDeliveryComplaintsPanel />}
+      {item.slug === 'reports' && <AdminPaymentsControlPanel />}
 
       <AdminOperationsPanel section={item.slug} />
 
