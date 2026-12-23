@@ -5,15 +5,34 @@ import {
   createOrderFromCart,
   generateCheckoutIdempotencyKey,
   previewCartCheckout,
+  removeCartItem,
+  updateCartItemQuantity,
   upsertSellerInventory,
 } from '../src/cart-orders';
 
 describe('cart-orders API contracts (Phase 3 Batch C)', () => {
-  it('validates quantity bounds on addToCustomerCart', async () => {
-    const supabase = {} as unknown as SupabaseClient;
+  it('validates quantity bounds and routes cart mutations through locked RPCs', async () => {
+    const rpc = vi.fn().mockImplementation((fn: string) => {
+      if (fn === 'cart_remove_item') return Promise.resolve({ data: { ok: true, removed: true }, error: null });
+      return Promise.resolve({ data: { ok: true, cart_item_id: 'ci-1', quantity: 2 }, error: null });
+    });
+    const supabase = { rpc } as unknown as SupabaseClient;
     expect((await addToCustomerCart(supabase, 'p-1', 0)).error).toMatch(/1 and 999/i);
     expect((await addToCustomerCart(supabase, 'p-1', -2)).error).toMatch(/1 and 999/i);
     expect((await addToCustomerCart(supabase, 'p-1', 1.5)).error).toMatch(/1 and 999/i);
+    expect(rpc).not.toHaveBeenCalled();
+
+    const added = await addToCustomerCart(supabase, 'p-1', 2);
+    expect(added.error).toBeNull();
+    expect(rpc).toHaveBeenCalledWith('cart_add_item', { p_product_id: 'p-1', p_quantity: 2 });
+
+    const updated = await updateCartItemQuantity(supabase, 'ci-1', 2);
+    expect(updated.error).toBeNull();
+    expect(rpc).toHaveBeenCalledWith('cart_update_item_qty', { p_cart_item_id: 'ci-1', p_quantity: 2 });
+
+    const removed = await removeCartItem(supabase, 'ci-1');
+    expect(removed.error).toBeNull();
+    expect(rpc).toHaveBeenCalledWith('cart_remove_item', { p_cart_item_id: 'ci-1' });
   });
 
   it('invokes create_order_from_cart RPC without sending prices, totals, or customer_id', async () => {

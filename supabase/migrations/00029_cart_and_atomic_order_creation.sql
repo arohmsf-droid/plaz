@@ -5,18 +5,22 @@
 -- Locked Batch C Business Rules:
 --   1. Delivery charges: FAIL CLOSED (active logistics_rate_rules required).
 --   2. Seller eligibility: ACTIVE SELLERS ONLY (sellers.status = 'active').
---   3. Standard inventory: INVENTORY ROW MANDATORY; atomic reserved_quantity hold.
+--   3. Standard inventory: INVENTORY RECORD MANDATORY; atomic reserved_quantity hold.
 --   4. Customer platform fees: FAIL CLOSED (active platform_fees rule required).
 --   5. Pre-order / batch-order: OUT OF SCOPE (standard orders only; batch_id NULL).
 --   6. Zero promotional discounts & zero platform subsidies (Decision #1).
 --   7. Zero trust for browser-submitted prices, GST, fees, totals, or customer_id.
 --
--- Objects:
---   - public.preview_cart_checkout(p_delivery_address_id, p_order_type)
---   - public.create_order_from_cart(p_delivery_address_id, p_idempotency_key,
---       p_order_type, p_allow_equivalent_replacement, p_notes)
---   - Tightens cart_items_own RLS policy to {authenticated} with explicit WITH CHECK.
---   - Validates 4 existing financial CHECK constraints on orders / order_items.
+-- Hardening included before Staging:
+--   A. Consistent per-customer advisory lock ('plaz_cart:' || customer_id) across
+--      cart_add_item(), cart_update_item_qty(), cart_remove_item(),
+--      create_order_from_cart(), AND guard_cart_items_lock() trigger (blocks
+--      phantom inserts even from direct PostgREST writes to public.cart_items).
+--   B. Exact snapshotted cart_item_id deletion on checkout (preserves any items
+--      not in the checkout snapshot).
+--   C. Proportional seller_delivery_share_inr allocation across each seller's
+--      order items by line_subtotal_inr (deterministic residual on final item;
+--      exact to the paise, strictly non-negative, zero double-counting).
 -- =============================================================================
 
 BEGIN;
@@ -43,7 +47,244 @@ CREATE POLICY cart_items_own ON public.cart_items
     )
   );
 
--- 2. Internal helper for server-side cart financial calculation (not exposed to API roles)
+-- 2. Trigger safety net: serialize EVERY cart_items mutation (including direct API writes)
+--    with the exact same per-customer advisory lock used by create_order_from_cart().
+CREATE OR REPLACE FUNCTION public.guard_cart_items_lock()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_cart_id     UUID := COALESCE(NEW.cart_id, OLD.cart_id);
+  v_customer_id UUID;
+BEGIN
+  SELECT customer_id INTO v_customer_id
+    FROM public.carts
+   WHERE id = v_cart_id
+   FOR UPDATE;
+
+  IF v_customer_id IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(
+      hashtextextended('plaz_cart:' || v_customer_id::TEXT, 0)
+    );
+  END IF;
+
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.guard_cart_items_lock() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_cart_items_lock ON public.cart_items;
+CREATE TRIGGER trg_cart_items_lock
+  BEFORE INSERT OR UPDATE OR DELETE ON public.cart_items
+  FOR EACH ROW
+  EXECUTE FUNCTION public.guard_cart_items_lock();
+
+-- 3. Authenticated Cart Mutation RPCs (consistent advisory lock + carts FOR UPDATE)
+CREATE OR REPLACE FUNCTION public.cart_add_item(
+  p_product_id UUID,
+  p_quantity   INTEGER
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_actor       UUID := (SELECT auth.uid());
+  v_customer_id UUID;
+  v_cart_id     UUID;
+  v_existing_id UUID;
+  v_existing_q  INTEGER;
+  v_next_q      INTEGER;
+  v_item_id     UUID;
+BEGIN
+  IF v_actor IS NULL THEN
+    RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
+  END IF;
+  v_customer_id := public.current_customer_id();
+  IF v_customer_id IS NULL THEN
+    RAISE EXCEPTION 'Customer profile not found for this account.' USING ERRCODE = '42501';
+  END IF;
+  IF p_product_id IS NULL THEN
+    RAISE EXCEPTION 'Product ID is required.' USING ERRCODE = '22004';
+  END IF;
+  IF p_quantity IS NULL OR p_quantity <= 0 OR p_quantity > 999 THEN
+    RAISE EXCEPTION 'Quantity must be a whole number between 1 and 999.' USING ERRCODE = '22023';
+  END IF;
+
+  -- Serialize against checkout and other cart mutations for this customer
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('plaz_cart:' || v_customer_id::TEXT, 0)
+  );
+
+  INSERT INTO public.carts (customer_id)
+  VALUES (v_customer_id)
+  ON CONFLICT (customer_id) DO NOTHING;
+
+  SELECT id INTO v_cart_id
+    FROM public.carts
+   WHERE customer_id = v_customer_id
+   FOR UPDATE;
+
+  IF NOT EXISTS (
+    SELECT 1
+      FROM public.products p
+     WHERE p.id = p_product_id
+       AND p.approval_status = 'approved'::public.verification_status
+       AND p.lifecycle_status = 'published'::public.product_lifecycle_status
+       AND p.is_active = TRUE
+  ) THEN
+    RAISE EXCEPTION 'Product is not approved or currently inactive.' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT id, quantity INTO v_existing_id, v_existing_q
+    FROM public.cart_items
+   WHERE cart_id = v_cart_id
+     AND product_id = p_product_id
+     AND batch_id IS NULL
+   FOR UPDATE;
+
+  IF v_existing_id IS NOT NULL THEN
+    v_next_q := LEAST(999, v_existing_q + p_quantity);
+    UPDATE public.cart_items
+       SET quantity = v_next_q
+     WHERE id = v_existing_id
+    RETURNING id INTO v_item_id;
+  ELSE
+    v_next_q := p_quantity;
+    INSERT INTO public.cart_items (cart_id, product_id, batch_id, quantity)
+    VALUES (v_cart_id, p_product_id, NULL, v_next_q)
+    RETURNING id INTO v_item_id;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'ok', TRUE,
+    'cart_id', v_cart_id,
+    'cart_item_id', v_item_id,
+    'quantity', v_next_q
+  );
+END;
+$$;
+REVOKE ALL ON FUNCTION public.cart_add_item(UUID, INTEGER) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.cart_add_item(UUID, INTEGER) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.cart_update_item_qty(
+  p_cart_item_id UUID,
+  p_quantity     INTEGER
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_actor       UUID := (SELECT auth.uid());
+  v_customer_id UUID;
+  v_cart_id     UUID;
+BEGIN
+  IF v_actor IS NULL THEN
+    RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
+  END IF;
+  v_customer_id := public.current_customer_id();
+  IF v_customer_id IS NULL THEN
+    RAISE EXCEPTION 'Customer profile not found for this account.' USING ERRCODE = '42501';
+  END IF;
+  IF p_cart_item_id IS NULL THEN
+    RAISE EXCEPTION 'Cart item ID is required.' USING ERRCODE = '22004';
+  END IF;
+  IF p_quantity IS NULL OR p_quantity <= 0 OR p_quantity > 999 THEN
+    RAISE EXCEPTION 'Quantity must be a whole number between 1 and 999.' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('plaz_cart:' || v_customer_id::TEXT, 0)
+  );
+
+  SELECT id INTO v_cart_id
+    FROM public.carts
+   WHERE customer_id = v_customer_id
+   FOR UPDATE;
+
+  IF v_cart_id IS NULL THEN
+    RAISE EXCEPTION 'Cart item not found or access denied.' USING ERRCODE = 'P0002';
+  END IF;
+
+  UPDATE public.cart_items
+     SET quantity = p_quantity
+   WHERE id = p_cart_item_id
+     AND cart_id = v_cart_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Cart item not found or access denied.' USING ERRCODE = 'P0002';
+  END IF;
+
+  RETURN jsonb_build_object(
+    'ok', TRUE,
+    'cart_item_id', p_cart_item_id,
+    'quantity', p_quantity
+  );
+END;
+$$;
+REVOKE ALL ON FUNCTION public.cart_update_item_qty(UUID, INTEGER) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.cart_update_item_qty(UUID, INTEGER) TO authenticated;
+
+CREATE OR REPLACE FUNCTION public.cart_remove_item(
+  p_cart_item_id UUID
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_actor       UUID := (SELECT auth.uid());
+  v_customer_id UUID;
+  v_cart_id     UUID;
+BEGIN
+  IF v_actor IS NULL THEN
+    RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
+  END IF;
+  v_customer_id := public.current_customer_id();
+  IF v_customer_id IS NULL THEN
+    RAISE EXCEPTION 'Customer profile not found for this account.' USING ERRCODE = '42501';
+  END IF;
+  IF p_cart_item_id IS NULL THEN
+    RAISE EXCEPTION 'Cart item ID is required.' USING ERRCODE = '22004';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended('plaz_cart:' || v_customer_id::TEXT, 0)
+  );
+
+  SELECT id INTO v_cart_id
+    FROM public.carts
+   WHERE customer_id = v_customer_id
+   FOR UPDATE;
+
+  IF v_cart_id IS NULL THEN
+    RAISE EXCEPTION 'Cart item not found or access denied.' USING ERRCODE = 'P0002';
+  END IF;
+
+  DELETE FROM public.cart_items
+   WHERE id = p_cart_item_id
+     AND cart_id = v_cart_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Cart item not found or access denied.' USING ERRCODE = 'P0002';
+  END IF;
+
+  RETURN jsonb_build_object('ok', TRUE, 'removed', TRUE, 'cart_item_id', p_cart_item_id);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.cart_remove_item(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.cart_remove_item(UUID) TO authenticated;
+
+-- 4. Internal helper for server-side cart financial calculation (not exposed to API roles)
 CREATE OR REPLACE FUNCTION public._compute_cart_checkout_plan(
   p_customer_id         UUID,
   p_delivery_address_id UUID,
@@ -83,7 +324,6 @@ DECLARE
   v_line_tax        NUMERIC(12, 2);
   v_has_recall      BOOLEAN;
   v_net_stock       INT;
-  v_first_item_flag BOOLEAN;
 BEGIN
   IF p_order_type IS NULL OR p_order_type <> 'standard'::public.order_type THEN
     RAISE EXCEPTION 'Only standard orders are supported in this checkout flow (pre-order and batch orders are out of scope).'
@@ -123,7 +363,6 @@ BEGIN
       USING ERRCODE = 'P0001';
   END IF;
 
-  -- Validate every cart item deterministically ordered by product_id
   FOR v_rec IN
     SELECT
       ci.id AS cart_item_id,
@@ -199,10 +438,8 @@ BEGIN
     END IF;
 
     v_line_sub := round(v_rec.base_price_inr * v_rec.quantity, 2);
-    -- Verified exclusive GST semantics (chk_orders_grand_total adds tax_inr on top of subtotal)
     v_line_tax := round((v_line_sub * v_rec.tax_rate_percent) / 100.0, 2);
 
-    -- Optional seller commission rule (prefer seller+category > seller > category > global)
     v_comm_inr := 0;
     SELECT * INTO v_comm_rule
       FROM public.seller_commissions sc
@@ -228,6 +465,7 @@ BEGIN
 
     v_line_items := v_line_items || jsonb_build_array(
       jsonb_build_object(
+        'cart_item_id', v_rec.cart_item_id,
         'product_id', v_rec.product_id,
         'seller_id', v_rec.seller_id,
         'inventory_id', v_rec.inventory_id,
@@ -276,6 +514,8 @@ BEGIN
       s.city AS seller_city,
       s.state AS seller_state,
       round(SUM(p.net_weight_kg * ci.quantity), 3) AS total_weight_kg,
+      round(SUM(p.base_price_inr * ci.quantity), 2) AS seller_subtotal_inr,
+      COUNT(*)::INT AS seller_item_count,
       bool_or(p.requires_cold_chain) AS requires_cold_chain
     FROM public.cart_items ci
     JOIN public.products p ON p.id = ci.product_id
@@ -292,20 +532,11 @@ BEGIN
       v_scope := 'same_city'::public.delivery_scope;
     END IF;
 
-    -- Call authoritative quote RPC (fail closed if no active rule for scope)
     v_quote := public.calculate_delivery_quote(
-      v_scope,
-      NULL,
-      v_srec.total_weight_kg,
-      NULL,
-      NULL,
-      NULL,
-      0,
-      v_srec.requires_cold_chain
+      v_scope, NULL, v_srec.total_weight_kg, NULL, NULL, NULL, 0, v_srec.requires_cold_chain
     );
     v_cust_del := round((v_quote->>'customer_delivery_charge_inr')::NUMERIC, 2);
 
-    -- Compute seller share from the matched global rule (kept server-side only)
     SELECT * INTO v_rule
       FROM public.logistics_rate_rules r
      WHERE r.scope = v_scope
@@ -337,6 +568,8 @@ BEGIN
         'seller_id', v_srec.seller_id,
         'scope', v_scope,
         'weight_kg', v_srec.total_weight_kg,
+        'seller_subtotal_inr', v_srec.seller_subtotal_inr,
+        'seller_item_count', v_srec.seller_item_count,
         'requires_cold_chain', v_srec.requires_cold_chain,
         'customer_delivery_charge_inr', v_cust_del,
         'seller_delivery_share_inr', v_seller_share
@@ -344,7 +577,6 @@ BEGIN
     );
   END LOOP;
 
-  -- Decision #1: discount_inr = 0, platform_subsidy_inr = 0
   v_grand_total := round(v_subtotal + v_platform_fee + v_total_delivery + v_total_tax, 2);
 
   RETURN jsonb_build_object(
@@ -375,7 +607,7 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public._compute_cart_checkout_plan(UUID, UUID, public.order_type) FROM PUBLIC, anon, authenticated;
 
--- 3. Read-only server-calculated checkout summary for authenticated customer
+-- 5. Read-only server-calculated checkout summary for authenticated customer
 CREATE OR REPLACE FUNCTION public.preview_cart_checkout(
   p_delivery_address_id UUID,
   p_order_type          public.order_type DEFAULT 'standard'
@@ -387,9 +619,9 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_actor       UUID := (SELECT auth.uid());
-  v_customer_id UUID;
-  v_plan        JSONB;
+  v_actor         UUID := (SELECT auth.uid());
+  v_customer_id   UUID;
+  v_plan          JSONB;
   v_public_groups JSONB;
   v_public_items  JSONB;
 BEGIN
@@ -403,7 +635,6 @@ BEGIN
 
   v_plan := public._compute_cart_checkout_plan(v_customer_id, p_delivery_address_id, p_order_type);
 
-  -- Strip internal seller_delivery_share_inr and commission_inr from customer preview
   SELECT COALESCE(jsonb_agg(g - 'seller_delivery_share_inr'), '[]'::jsonb)
     INTO v_public_groups
     FROM jsonb_array_elements(v_plan->'seller_groups') g;
@@ -428,7 +659,7 @@ $$;
 REVOKE ALL ON FUNCTION public.preview_cart_checkout(UUID, public.order_type) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.preview_cart_checkout(UUID, public.order_type) TO authenticated;
 
--- 4. Atomic Order Creation RPC (single transaction, idempotent, deterministic locking)
+-- 6. Atomic Order Creation RPC (unified cart lock, snapshotted deletion, proportional delivery share)
 CREATE OR REPLACE FUNCTION public.create_order_from_cart(
   p_delivery_address_id          UUID,
   p_idempotency_key              TEXT,
@@ -442,20 +673,29 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_actor        UUID := (SELECT auth.uid());
-  v_customer_id  UUID;
-  v_clean_key    TEXT := btrim(COALESCE(p_idempotency_key, ''));
-  v_idem         public.idempotency_keys%ROWTYPE;
-  v_cart_id      UUID;
-  v_plan         JSONB;
-  v_order_id     UUID;
-  v_order_number TEXT;
-  v_item         JSONB;
-  v_group        JSONB;
-  v_assigned_del JSONB := '{}'::jsonb;
-  v_seller_key   TEXT;
-  v_del_share    NUMERIC(12, 2);
-  v_response     JSONB;
+  v_actor             UUID := (SELECT auth.uid());
+  v_customer_id       UUID;
+  v_clean_key         TEXT := btrim(COALESCE(p_idempotency_key, ''));
+  v_idem              public.idempotency_keys%ROWTYPE;
+  v_cart_id           UUID;
+  v_plan              JSONB;
+  v_order_id          UUID;
+  v_order_number      TEXT;
+  v_item              JSONB;
+  v_group             JSONB;
+  v_snapshot_item_ids UUID[] := ARRAY[]::UUID[];
+  v_seller_key        TEXT;
+  v_seller_total_del  NUMERIC(12, 2);
+  v_seller_sub        NUMERIC(12, 2);
+  v_seller_cnt        INT;
+  v_idx_map           JSONB := '{}'::jsonb;
+  v_rem_map           JSONB := '{}'::jsonb;
+  v_cur_idx           INT;
+  v_cur_rem           NUMERIC(12, 2);
+  v_item_sub          NUMERIC(12, 2);
+  v_del_share         NUMERIC(12, 2);
+  v_audit_items       JSONB := '[]'::jsonb;
+  v_response          JSONB;
 BEGIN
   IF v_actor IS NULL THEN
     RAISE EXCEPTION 'Authentication required to create an order.' USING ERRCODE = '42501';
@@ -464,17 +704,15 @@ BEGIN
   IF v_customer_id IS NULL THEN
     RAISE EXCEPTION 'Authenticated customer profile not found.' USING ERRCODE = '42501';
   END IF;
-
   IF length(v_clean_key) < 8 OR length(v_clean_key) > 128 THEN
     RAISE EXCEPTION 'Idempotency key must be between 8 and 128 characters.' USING ERRCODE = '22023';
   END IF;
 
-  -- Serialize concurrent checkouts from the same customer
+  -- Unified lock key shared with cart_add_item / cart_update_item_qty / cart_remove_item / guard_cart_items_lock
   PERFORM pg_advisory_xact_lock(
-    hashtextextended('plaz_checkout:' || v_customer_id::TEXT, 0)
+    hashtextextended('plaz_cart:' || v_customer_id::TEXT, 0)
   );
 
-  -- Check idempotency key (reject cross-customer reuse; expire stale keys)
   SELECT * INTO v_idem
     FROM public.idempotency_keys
    WHERE key = v_clean_key
@@ -493,7 +731,7 @@ BEGIN
     DELETE FROM public.idempotency_keys WHERE key = v_clean_key;
   END IF;
 
-  -- Lock customer cart
+  -- Lock parent cart row and existing cart_items before computing snapshot
   SELECT id INTO v_cart_id
     FROM public.carts
    WHERE customer_id = v_customer_id
@@ -502,6 +740,12 @@ BEGIN
   IF v_cart_id IS NULL THEN
     RAISE EXCEPTION 'Your cart is empty.' USING ERRCODE = 'P0001';
   END IF;
+
+  PERFORM 1
+    FROM public.cart_items ci
+   WHERE ci.cart_id = v_cart_id
+   ORDER BY ci.id ASC
+   FOR UPDATE;
 
   -- Deterministic lock ordering: products ASC, then inventory ASC (deadlock-free)
   PERFORM 1
@@ -516,7 +760,6 @@ BEGIN
    ORDER BY inv.product_id ASC
    FOR UPDATE;
 
-  -- Authoritative server-side validation & financial plan
   v_plan := public._compute_cart_checkout_plan(v_customer_id, p_delivery_address_id, p_order_type);
 
   v_order_number := 'PLZ-' || to_char(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYYMMDD') || '-' || upper(substring(replace(gen_random_uuid()::TEXT, '-', ''), 1, 8));
@@ -563,25 +806,43 @@ BEGIN
     jsonb_build_object(
       'seller_groups', v_plan->'seller_groups',
       'platform_fee_inr', (v_plan->>'customer_platform_fee_inr')::NUMERIC,
+      'allocation_basis', 'proportional_line_subtotal',
       'computed_at', NOW()
     )
   ) RETURNING id INTO v_order_id;
 
-  -- Insert order_items and atomically reserve inventory
+  -- Insert order_items with deterministic proportional seller_delivery_share_inr allocation
   FOR v_item IN SELECT * FROM jsonb_array_elements(v_plan->'items')
   LOOP
+    v_snapshot_item_ids := array_append(v_snapshot_item_ids, (v_item->>'cart_item_id')::UUID);
     v_seller_key := v_item->>'seller_id';
-    v_del_share := 0;
+    v_item_sub := (v_item->>'line_subtotal_inr')::NUMERIC;
 
-    -- Assign seller_delivery_share_inr once per seller group (on first item) to prevent double-counting
-    IF NOT (v_assigned_del ? v_seller_key) THEN
-      SELECT COALESCE((g->>'seller_delivery_share_inr')::NUMERIC, 0)
-        INTO v_del_share
-        FROM jsonb_array_elements(v_plan->'seller_groups') g
-       WHERE g->>'seller_id' = v_seller_key
-       LIMIT 1;
-      v_assigned_del := v_assigned_del || jsonb_build_object(v_seller_key, TRUE);
+    SELECT
+      COALESCE((g->>'seller_delivery_share_inr')::NUMERIC, 0),
+      COALESCE((g->>'seller_subtotal_inr')::NUMERIC, 0),
+      COALESCE((g->>'seller_item_count')::INT, 1)
+      INTO v_seller_total_del, v_seller_sub, v_seller_cnt
+      FROM jsonb_array_elements(v_plan->'seller_groups') g
+     WHERE g->>'seller_id' = v_seller_key
+     LIMIT 1;
+
+    v_cur_idx := COALESCE((v_idx_map->>v_seller_key)::INT, 0) + 1;
+    v_cur_rem := COALESCE((v_rem_map->>v_seller_key)::NUMERIC, v_seller_total_del);
+
+    IF v_cur_idx >= v_seller_cnt THEN
+      -- Final item absorbs rounding residual so sum matches exact paise
+      v_del_share := GREATEST(0, round(v_cur_rem, 2));
+    ELSIF v_seller_sub > 0 THEN
+      v_del_share := round((v_seller_total_del * v_item_sub) / v_seller_sub, 2);
+      v_del_share := GREATEST(0, LEAST(v_cur_rem, v_del_share));
+    ELSE
+      v_del_share := round(v_seller_total_del / v_seller_cnt, 2);
+      v_del_share := GREATEST(0, LEAST(v_cur_rem, v_del_share));
     END IF;
+
+    v_idx_map := jsonb_set(v_idx_map, ARRAY[v_seller_key], to_jsonb(v_cur_idx), TRUE);
+    v_rem_map := jsonb_set(v_rem_map, ARRAY[v_seller_key], to_jsonb(round(v_cur_rem - v_del_share, 2)), TRUE);
 
     INSERT INTO public.order_items (
       order_id,
@@ -605,7 +866,7 @@ BEGIN
       v_item->>'product_name',
       (v_item->>'unit_price_inr')::NUMERIC,
       (v_item->>'quantity')::INT,
-      (v_item->>'line_subtotal_inr')::NUMERIC,
+      v_item_sub,
       (v_item->>'tax_inr')::NUMERIC,
       (v_item->>'commission_inr')::NUMERIC,
       0,
@@ -613,7 +874,10 @@ BEGIN
       'pending_payment'::public.order_status
     );
 
-    -- Reserve stock atomically inside the same locked transaction
+    v_audit_items := v_audit_items || jsonb_build_array(
+      v_item || jsonb_build_object('seller_delivery_share_inr', v_del_share)
+    );
+
     UPDATE public.inventory
        SET reserved_quantity = reserved_quantity + (v_item->>'quantity')::INT
      WHERE id = (v_item->>'inventory_id')::UUID
@@ -625,7 +889,6 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Insert one fulfilment group per seller
   FOR v_group IN SELECT * FROM jsonb_array_elements(v_plan->'seller_groups')
   LOOP
     INSERT INTO public.order_fulfilment_groups (
@@ -643,10 +906,11 @@ BEGIN
     );
   END LOOP;
 
-  -- Clear customer cart items in the same transaction
-  DELETE FROM public.cart_items WHERE cart_id = v_cart_id;
+  -- Delete ONLY the exact snapshotted cart_item_ids included in this order
+  DELETE FROM public.cart_items
+   WHERE cart_id = v_cart_id
+     AND id = ANY(v_snapshot_item_ids);
 
-  -- Immutable audit log entry
   INSERT INTO public.audit_logs (
     actor_user_id,
     action,
@@ -659,7 +923,7 @@ BEGIN
     'ORDER_CREATED',
     'orders',
     v_order_id::TEXT,
-    jsonb_build_object('cart_id', v_cart_id),
+    jsonb_build_object('cart_id', v_cart_id, 'cart_item_ids', to_jsonb(v_snapshot_item_ids)),
     jsonb_build_object(
       'order_id', v_order_id,
       'order_number', v_order_number,
@@ -672,7 +936,8 @@ BEGIN
       'customer_delivery_charge_inr', (v_plan->>'customer_delivery_charge_inr')::NUMERIC,
       'tax_inr', (v_plan->>'tax_inr')::NUMERIC,
       'grand_total_inr', (v_plan->>'grand_total_inr')::NUMERIC,
-      'items', v_plan->'items'
+      'allocation_basis', 'proportional_line_subtotal',
+      'items', v_audit_items
     )
   );
 
@@ -700,7 +965,7 @@ $$;
 REVOKE ALL ON FUNCTION public.create_order_from_cart(UUID, TEXT, public.order_type, BOOLEAN, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_order_from_cart(UUID, TEXT, public.order_type, BOOLEAN, TEXT) TO authenticated;
 
--- 5. Validate existing financial CHECK constraints on orders / order_items
+-- 7. Validate existing financial CHECK constraints on orders / order_items
 ALTER TABLE public.orders VALIDATE CONSTRAINT chk_orders_currency_inr;
 ALTER TABLE public.orders VALIDATE CONSTRAINT chk_orders_grand_total;
 ALTER TABLE public.orders VALIDATE CONSTRAINT chk_orders_no_promo_subsidy;
@@ -708,13 +973,13 @@ ALTER TABLE public.order_items VALIDATE CONSTRAINT chk_order_items_line_subtotal
 
 DO $$
 BEGIN
-  IF to_regprocedure('public.create_order_from_cart(uuid,text,public.order_type,boolean,text)') IS NULL THEN
-    RAISE EXCEPTION 'FAIL [00029]: create_order_from_cart RPC missing.';
+  IF to_regprocedure('public.create_order_from_cart(uuid,text,public.order_type,boolean,text)') IS NULL
+     OR to_regprocedure('public.cart_add_item(uuid,integer)') IS NULL
+     OR to_regprocedure('public.cart_update_item_qty(uuid,integer)') IS NULL
+     OR to_regprocedure('public.cart_remove_item(uuid)') IS NULL THEN
+    RAISE EXCEPTION 'FAIL [00029]: one or more cart/checkout RPCs missing.';
   END IF;
-  IF to_regprocedure('public.preview_cart_checkout(uuid,public.order_type)') IS NULL THEN
-    RAISE EXCEPTION 'FAIL [00029]: preview_cart_checkout RPC missing.';
-  END IF;
-  RAISE NOTICE 'PASS [00029]: cart checkout preview, atomic create_order_from_cart RPC, RLS tightening, and constraint validation complete.';
+  RAISE NOTICE 'PASS [00029]: hardened cart RPCs, lock trigger, proportional delivery allocation, RLS tightening, and constraint validation complete.';
 END;
 $$;
 

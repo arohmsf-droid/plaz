@@ -113,27 +113,6 @@ async function resolveCurrentCustomerId(supabase: SupabaseClient): Promise<ApiRe
   return { data: cust.id as string, error: null };
 }
 
-async function ensureCustomerCartId(supabase: SupabaseClient): Promise<ApiResult<string>> {
-  const custRes = await resolveCurrentCustomerId(supabase);
-  if (custRes.error || !custRes.data) return { data: null, error: custRes.error };
-
-  const { data: existing, error: selErr } = await supabase
-    .from('carts')
-    .select('id')
-    .eq('customer_id', custRes.data)
-    .maybeSingle();
-  if (selErr) return { data: null, error: selErr.message };
-  if (existing?.id) return { data: existing.id as string, error: null };
-
-  const { data: created, error: insErr } = await supabase
-    .from('carts')
-    .insert({ customer_id: custRes.data })
-    .select('id')
-    .single();
-  if (insErr) return { data: null, error: insErr.message };
-  return { data: created.id as string, error: null };
-}
-
 export function generateCheckoutIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `ord_${crypto.randomUUID().replace(/-/g, '')}`;
@@ -194,42 +173,13 @@ export async function addToCustomerCart(
     return { data: null, error: 'Quantity must be a whole number between 1 and 999.' };
   }
 
-  const cartRes = await ensureCustomerCartId(supabase);
-  if (cartRes.error || !cartRes.data) return { data: null, error: cartRes.error };
-
-  const { data: existing, error: selErr } = await supabase
-    .from('cart_items')
-    .select('id,quantity')
-    .eq('cart_id', cartRes.data)
-    .eq('product_id', productId)
-    .is('batch_id', null)
-    .maybeSingle();
-  if (selErr) return { data: null, error: selErr.message };
-
-  if (existing?.id) {
-    const nextQty = Math.min(999, Number(existing.quantity) + quantity);
-    const { data: upd, error: updErr } = await supabase
-      .from('cart_items')
-      .update({ quantity: nextQty })
-      .eq('id', existing.id)
-      .select('id,quantity')
-      .single();
-    if (updErr) return { data: null, error: updErr.message };
-    return { data: { cartItemId: upd.id as string, quantity: Number(upd.quantity) }, error: null };
-  }
-
-  const { data: ins, error: insErr } = await supabase
-    .from('cart_items')
-    .insert({
-      cart_id: cartRes.data,
-      product_id: productId,
-      batch_id: null,
-      quantity,
-    })
-    .select('id,quantity')
-    .single();
-  if (insErr) return { data: null, error: insErr.message };
-  return { data: { cartItemId: ins.id as string, quantity: Number(ins.quantity) }, error: null };
+  const { data, error } = await supabase.rpc('cart_add_item', {
+    p_product_id: productId,
+    p_quantity: quantity,
+  });
+  if (error) return { data: null, error: error.message };
+  const row = data as { cart_item_id: string; quantity: number };
+  return { data: { cartItemId: row.cart_item_id, quantity: Number(row.quantity) }, error: null };
 }
 
 export async function updateCartItemQuantity(
@@ -240,21 +190,22 @@ export async function updateCartItemQuantity(
   if (!Number.isInteger(quantity) || quantity <= 0 || quantity > 999) {
     return { data: null, error: 'Quantity must be a whole number between 1 and 999.' };
   }
-  const { data, error } = await supabase
-    .from('cart_items')
-    .update({ quantity })
-    .eq('id', cartItemId)
-    .select('id,quantity')
-    .single();
+  const { data, error } = await supabase.rpc('cart_update_item_qty', {
+    p_cart_item_id: cartItemId,
+    p_quantity: quantity,
+  });
   if (error) return { data: null, error: error.message };
-  return { data: { cartItemId: data.id as string, quantity: Number(data.quantity) }, error: null };
+  const row = data as { cart_item_id: string; quantity: number };
+  return { data: { cartItemId: row.cart_item_id, quantity: Number(row.quantity) }, error: null };
 }
 
 export async function removeCartItem(
   supabase: SupabaseClient,
   cartItemId: string,
 ): Promise<ApiResult<{ removed: true }>> {
-  const { error } = await supabase.from('cart_items').delete().eq('id', cartItemId);
+  const { error } = await supabase.rpc('cart_remove_item', {
+    p_cart_item_id: cartItemId,
+  });
   if (error) return { data: null, error: error.message };
   return { data: { removed: true }, error: null };
 }
