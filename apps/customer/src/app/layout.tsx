@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { HelpCircle, MapPin, Package, Repeat, ShieldCheck, ShoppingCart, User } from 'lucide-react';
+import { HelpCircle, MapPin, Package, Repeat, ShieldCheck, ShoppingCart } from 'lucide-react';
+import { CustomerAuthNav } from '@/components/CustomerAuthNav';
 import type { Metadata } from 'next';
 import './globals.css';
 
@@ -54,13 +55,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <ShoppingCart className="h-3.5 w-3.5" />
                 Cart
               </Link>
-              <Link
-                href="/login"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500"
-              >
-                <User className="h-3.5 w-3.5" />
-                Sign In
-              </Link>
+              <CustomerAuthNav />
             </div>
           </div>
         </header>

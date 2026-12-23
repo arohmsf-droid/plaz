@@ -22,6 +22,7 @@ export default function CustomerLoginPage() {
     const { error } = await supabase.auth.signInWithPassword(parsed.data);
     if (error) return setMsg(error.message);
     router.push('/');
+    router.refresh();
   }
 
   return (
