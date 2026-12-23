@@ -4,16 +4,15 @@
 // `public.claim_and_record_refund()`. Zero direct writes to `refunds`,
 // `payments`, `orders`, or `financial_ledger_entries`.
 //
-// NOTE on frozen 00025 RPC contract:
-// `claim_and_record_refund()` currently requires `v_ref.status = 'approved'`
-// (unless already `'completed'`, which returns idempotent=true). Therefore:
+// NOTE on migration 00026 RPC contract:
+// `claim_and_record_refund()` supports full two-phase completion
+// (`approved -> processing -> completed`) and idempotent replay on completed
+// or already-processing refunds.
 // - When queueing without gateway credentials, call with `p_complete: false`
 //   (approved -> processing, HTTP 202).
-// - When completing an approved refund with an external/confirmed gateway
-//   refund ID, call with `p_complete: true` (approved -> completed + balanced
-//   DR customer_refunds / CR gateway_clearing journal + payment/order state).
-// - Completing an already-'processing' refund requires a future RPC adjustment
-//   (documented as Milestone A1 blocker #1).
+// - When completing an approved or processing refund with a confirmed gateway
+//   refund ID, call with `p_complete: true` (balanced DR customer_refunds /
+//   CR gateway_clearing journal + payment/order state update).
 // =============================================================================
 import type { AdminClientLike, EnvReader } from '../_shared/types.ts';
 

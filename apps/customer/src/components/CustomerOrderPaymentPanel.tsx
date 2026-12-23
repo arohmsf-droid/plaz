@@ -7,8 +7,44 @@ import {
   createBrowserSupabaseClient,
   fetchCustomerPaymentStatus,
   initiateCustomerOrderPayment,
+  verifyCustomerPaymentCallback,
   type CustomerPaymentSummary,
 } from '@plaz/api';
+
+interface RazorpayCheckoutResponse {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayCheckoutOptions {
+  key: string;
+  amount: number;
+  currency: string;
+  name: string;
+  order_id: string;
+  handler: (response: RazorpayCheckoutResponse) => void;
+  modal?: { ondismiss?: () => void };
+}
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: RazorpayCheckoutOptions) => { open: () => void };
+  }
+}
+
+function loadRazorpayCheckoutScript(): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if (window.Razorpay) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(Boolean(window.Razorpay));
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
 
 interface Props {
   orderId: string;
@@ -76,23 +112,61 @@ export function CustomerOrderPaymentPanel({ orderId, orderStatus, payment, onRef
 
     setPayableAmount(elig.data.payable_amount_inr ?? null);
     const res = await initiateCustomerOrderPayment(supabase, orderId, idemKey, 'upi');
-    setBusy(false);
     if (res.error || !res.data) {
+      setBusy(false);
       setError(res.error ?? 'Unable to initiate payment.');
       return;
     }
 
     setServerPaymentStatus(res.data.payment.status);
-    if (!res.data.gatewayConfigured) {
+    if (!res.data.gatewayConfigured || !res.data.publicKeyId || !res.data.payment.gateway_order_id) {
+      setBusy(false);
       setStatusMsg(
         `Payment attempt initiated for ₹${res.data.payment.amount_inr.toFixed(2)} (sandbox gateway credentials not configured locally).`,
       );
-    } else {
-      setStatusMsg(
-        `Gateway order ${res.data.payment.gateway_order_id ?? 'pending'} prepared for ₹${res.data.payment.amount_inr.toFixed(2)}.`,
-      );
+      await onRefresh();
+      return;
     }
-    await onRefresh();
+
+    const loaded = await loadRazorpayCheckoutScript();
+    if (!loaded || !window.Razorpay) {
+      setBusy(false);
+      setError('Unable to load Razorpay Hosted Checkout script.');
+      return;
+    }
+
+    const amountPaise = Math.round(res.data.payment.amount_inr * 100);
+    const rzp = new window.Razorpay({
+      key: res.data.publicKeyId,
+      amount: amountPaise,
+      currency: 'INR',
+      name: 'PLAZ Marketplace',
+      order_id: res.data.payment.gateway_order_id,
+      handler: (response) => {
+        void (async () => {
+          const ver = await verifyCustomerPaymentCallback(supabase, {
+            orderId,
+            gatewayOrderId: response.razorpay_order_id,
+            gatewayPaymentId: response.razorpay_payment_id,
+            signature: response.razorpay_signature,
+          });
+          setBusy(false);
+          if (ver.error || !ver.data) {
+            setError(ver.error ?? 'Server callback verification failed.');
+          } else {
+            setStatusMsg(`Callback verified: server status is ${ver.data.status}.`);
+          }
+          await refreshStatus();
+        })();
+      },
+      modal: {
+        ondismiss: () => {
+          setBusy(false);
+          setStatusMsg('Checkout closed. Click Refresh Status to check server confirmation.');
+        },
+      },
+    });
+    rzp.open();
   }
 
   function retryWithNewKey() {
