@@ -6,3 +6,4 @@ export type { UploadMediaOptions, UploadMediaResult } from './storage';
 export * from './marketplace';
 export * from './seller-products';
 export * from './cart-orders';
+export * from './fulfilment';

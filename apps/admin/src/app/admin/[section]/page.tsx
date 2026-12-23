@@ -8,6 +8,7 @@ import { BadgeEligibilityChecker } from '@/components/BadgeEligibilityChecker';
 import { ReplacementSimulator } from '@/components/ReplacementSimulator';
 import { OfferCapacitySimulator } from '@/components/OfferCapacitySimulator';
 import { DocumentViewerPanel } from '@/components/DocumentViewerDrawer';
+import { AdminFulfilmentExceptionsPanel } from '@/components/AdminFulfilmentExceptionsPanel';
 import { AdminKycReviewPanel } from '@/components/AdminKycReviewPanel';
 import { AdminProductApprovalPanel } from '@/components/AdminProductApprovalPanel';
 import { LiveTableBrowser } from '@/components/LiveTableBrowser';
@@ -191,7 +192,12 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
       {item.slug === 'logistics' && <LogisticsSimulator />}
       {item.slug === 'commercial' && <CommercialSimulator />}
       {item.slug === 'badges' && <BadgeEligibilityChecker />}
-      {item.slug === 'recovery' && <ReplacementSimulator />}
+      {item.slug === 'recovery' && (
+        <div className="space-y-4">
+          <AdminFulfilmentExceptionsPanel />
+          <ReplacementSimulator />
+        </div>
+      )}
       {item.slug === 'offers' && <OfferCapacitySimulator />}
       {item.slug === 'kyc' && (
         <div className="space-y-4">
