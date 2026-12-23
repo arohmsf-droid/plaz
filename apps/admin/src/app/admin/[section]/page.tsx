@@ -8,6 +8,7 @@ import { BadgeEligibilityChecker } from '@/components/BadgeEligibilityChecker';
 import { ReplacementSimulator } from '@/components/ReplacementSimulator';
 import { OfferCapacitySimulator } from '@/components/OfferCapacitySimulator';
 import { DocumentViewerPanel } from '@/components/DocumentViewerDrawer';
+import { AdminKycReviewPanel } from '@/components/AdminKycReviewPanel';
 import { AdminProductApprovalPanel } from '@/components/AdminProductApprovalPanel';
 import { LiveTableBrowser } from '@/components/LiveTableBrowser';
 import { AdminOperationsPanel } from '@/components/AdminOperationsPanel';
@@ -27,8 +28,16 @@ const TABLE_VIEWS: Record<
   },
   kyc: {
     table: 'seller_documents',
-    columns: ['id', 'seller_id', 'document_type', 'document_number', 'expires_at', 'status'],
-    action: { column: 'status', approveValue: 'approved', rejectValue: 'rejected' },
+    columns: [
+      'id',
+      'seller_id',
+      'document_type',
+      'document_scope',
+      'scan_status',
+      'status',
+      'rejection_reason',
+      'expires_at',
+    ],
   },
   products: {
     table: 'products',
@@ -184,7 +193,12 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
       {item.slug === 'badges' && <BadgeEligibilityChecker />}
       {item.slug === 'recovery' && <ReplacementSimulator />}
       {item.slug === 'offers' && <OfferCapacitySimulator />}
-      {item.slug === 'kyc' && <DocumentViewerPanel defaultTargetType="seller_document" />}
+      {item.slug === 'kyc' && (
+        <div className="space-y-4">
+          <AdminKycReviewPanel />
+          <DocumentViewerPanel defaultTargetType="seller_document" />
+        </div>
+      )}
       {item.slug === 'lab-reports' && <DocumentViewerPanel defaultTargetType="lab_report" />}
       {item.slug === 'disclosures' && <DocumentViewerPanel defaultTargetType="customer_disclosure" />}
       {item.slug === 'seller-media' && <DocumentViewerPanel defaultTargetType="seller_media" />}

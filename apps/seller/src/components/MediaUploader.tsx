@@ -235,6 +235,7 @@ export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
             ) : (
               <>
                 <option value="fssai_license">FSSAI Licence (Premises)</option>
+                <option value="gst_certificate">GST Registration Certificate</option>
                 <option value="organic_certificate">Organic Certificate (Scoped)</option>
                 <option value="farm_registration">Farm Registration</option>
                 <option value="regulatory_certificate">Other Regulatory Certificate</option>

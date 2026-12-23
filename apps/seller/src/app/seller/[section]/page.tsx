@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import type { OfferStatus } from '@plaz/types';
 import { convertPackUnitsToBase, evaluateOfferReservation } from '@plaz/business-logic';
 import { MediaUploader } from '@/components/MediaUploader';
+import { SellerDocumentsList } from '@/components/SellerDocumentsList';
 import { SellerInventoryManager } from '@/components/SellerInventoryManager';
 import { SellerProductsManager } from '@/components/SellerProductsManager';
 import { SellerProfileCard } from '@/components/SellerProfileCard';
@@ -110,6 +111,7 @@ export default function SellerSectionPage() {
 
       {slug === 'kyc' && (
         <div className="space-y-4">
+          <SellerDocumentsList />
           <MediaUploader
             mode="identity_doc"
             title="Restricted Identity & KYC Documents (PAN / ID / Bank Proof)"
@@ -117,7 +119,7 @@ export default function SellerSectionPage() {
           />
           <MediaUploader
             mode="regulatory_doc"
-            title="Regulatory, FSSAI (Premises) & Organic Certificates"
+            title="Regulatory, FSSAI (Premises), GST & Organic Certificates"
             allowPdf
           />
         </div>
