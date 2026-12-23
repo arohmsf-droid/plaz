@@ -93,6 +93,22 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Batch D2 gate: block payment unless all seller decisions completed & latest revision confirmed
+    const { data: gateData, error: gateErr } = await adminClient.rpc('is_order_payment_allowed', {
+      p_order_id: order.id,
+    });
+    const gate = gateData as { allowed?: boolean; reason?: string; payable_amount_inr?: number } | null;
+    if (gateErr || !gate?.allowed) {
+      return new Response(
+        JSON.stringify({
+          error: 'Payment blocked until fulfilment decisions and any required customer revision confirmation are complete.',
+          reason: gate?.reason ?? gateErr?.message ?? 'payment_gate_blocked',
+        }),
+        { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
+    const payableAmountInr = Number(gate.payable_amount_inr ?? order.grand_total_inr);
+
     let gatewayOrderId: string | null = null;
     if (gatewayName === 'razorpay' && gatewayKeyId && gatewayKeySecret) {
       const credentials = btoa(`${gatewayKeyId}:${gatewayKeySecret}`);
@@ -103,7 +119,7 @@ Deno.serve(async (req) => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          amount: Math.round(Number(order.grand_total_inr) * 100),
+          amount: Math.round(payableAmountInr * 100),
           currency: 'INR',
           receipt: order.order_number,
         }),
@@ -127,7 +143,7 @@ Deno.serve(async (req) => {
         gateway_name: gatewayName,
         gateway_order_id: gatewayOrderId,
         payment_method: body.paymentMethod ?? 'upi',
-        amount_inr: order.grand_total_inr,
+        amount_inr: payableAmountInr,
         status: 'initiated',
       })
       .select('id, gateway_name, gateway_order_id, amount_inr, currency, status')

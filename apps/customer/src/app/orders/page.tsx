@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { PackageCheck, RefreshCw, Truck } from 'lucide-react';
+import { CustomerOrderRevisions } from '@/components/CustomerOrderRevisions';
 import {
   createBrowserSupabaseClient,
   fetchCustomerOrdersBundle,
@@ -100,6 +101,7 @@ export default function OrdersPage() {
         </div>
       ) : (
         <div className="space-y-3">
+          <CustomerOrderRevisions />
           {orders.map((ord) => {
             const ship = shipmentByOrder.get(ord.id);
             const pay = paymentByOrder.get(ord.id);
