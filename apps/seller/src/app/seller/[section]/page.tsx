@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import type { OfferStatus } from '@plaz/types';
 import { convertPackUnitsToBase, evaluateOfferReservation } from '@plaz/business-logic';
 import { MediaUploader } from '@/components/MediaUploader';
+import { SellerInventoryManager } from '@/components/SellerInventoryManager';
 import { SellerProductsManager } from '@/components/SellerProductsManager';
 import { SellerProfileCard } from '@/components/SellerProfileCard';
 import { SellerSectionLivePanel } from '@/components/SellerSectionLivePanel';
@@ -151,6 +152,8 @@ export default function SellerSectionPage() {
           />
         </div>
       )}
+
+      {slug === 'inventory' && <SellerInventoryManager />}
 
       {slug === 'offers' && (
         <div className="plaz-panel space-y-3 p-5 text-xs text-slate-300">
