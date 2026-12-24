@@ -397,6 +397,24 @@ export function SellerProductsManager() {
                 className="w-full rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
               />
             </label>
+            <label className="block text-slate-300">
+              <span className="mb-1 block">Ingredients (optional)</span>
+              <input
+                value={form.ingredients}
+                onChange={(e) => setForm((f) => ({ ...f, ingredients: e.target.value }))}
+                placeholder="e.g. Organic cow milk, salt"
+                className="w-full rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
+              />
+            </label>
+            <label className="block text-slate-300">
+              <span className="mb-1 block">Allergens (optional)</span>
+              <input
+                value={form.allergens}
+                onChange={(e) => setForm((f) => ({ ...f, allergens: e.target.value }))}
+                placeholder="e.g. Milk, tree nuts"
+                className="w-full rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
+              />
+            </label>
           </div>
 
           <div className="flex flex-wrap gap-4 text-slate-200">

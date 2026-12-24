@@ -13,3 +13,4 @@ export * from './logistics-ops';
 export * from './payments';
 export * from './pod';
 export * from './hub-serviceability';
+export * from './inventory-batches';
