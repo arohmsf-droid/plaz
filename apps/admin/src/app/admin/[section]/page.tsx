@@ -14,6 +14,7 @@ import { AdminFinanceOverviewPanel } from '@/components/AdminFinanceOverviewPane
 import { AdminFulfilmentExceptionsPanel } from '@/components/AdminFulfilmentExceptionsPanel';
 import { AdminKycReviewPanel } from '@/components/AdminKycReviewPanel';
 import { AdminLogisticsOpsPanel } from '@/components/AdminLogisticsOpsPanel';
+import { AdminPartnerReviewPanel } from '@/components/AdminPartnerReviewPanel';
 import { AdminPaymentsControlPanel } from '@/components/AdminPaymentsControlPanel';
 import { AdminProductApprovalPanel } from '@/components/AdminProductApprovalPanel';
 import { AdminReconciliationPanel } from '@/components/AdminReconciliationPanel';
@@ -96,8 +97,7 @@ const TABLE_VIEWS: Record<
   },
   'delivery-partners': {
     table: 'delivery_partners',
-    columns: ['id', 'partner_code', 'vehicle_type', 'has_cold_box', 'status', 'is_available'],
-    action: { column: 'status', approveValue: 'active', rejectValue: 'suspended' },
+    columns: ['id', 'partner_code', 'partner_type', 'vehicle_type', 'has_cold_box', 'status', 'is_available'],
   },
   commercial: {
     table: 'platform_fees',
@@ -239,6 +239,7 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
         </div>
       )}
       {item.slug === 'disputes' && <AdminDeliveryComplaintsPanel />}
+      {item.slug === 'delivery-partners' && <AdminPartnerReviewPanel />}
       {item.slug === 'settlements' && <AdminFinanceOverviewPanel />}
       {item.slug === 'reports' && (
         <div className="space-y-4">

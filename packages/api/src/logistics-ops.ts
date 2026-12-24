@@ -136,6 +136,7 @@ export async function fetchAdminLogisticsQueue(
       .from('delivery_partners')
       .select('id, partner_code, vehicle_type, status, is_available')
       .eq('status', 'active')
+      .eq('is_available', true)
       .order('partner_code', { ascending: true }),
     supabase
       .from('collection_hubs')
@@ -295,6 +296,69 @@ export async function advanceShipmentStatus(
   if (error) return { data: null, error: error.message };
   return {
     data: data as { ok: boolean; shipment_id: string; from_status: ShipmentStatus; to_status: ShipmentStatus; actor_role: string },
+    error: null,
+  };
+}
+
+export type PartnerReviewAction = 'approve' | 'reject' | 'more_info' | 'suspend' | 'reactivate';
+
+export async function partnerSetAvailability(
+  supabase: SupabaseClient,
+  isAvailable: boolean,
+): Promise<ApiResult<{ ok: boolean; partner_id: string; status: string; is_available: boolean }>> {
+  const { data, error } = await supabase.rpc('partner_set_availability', {
+    p_is_available: isAvailable,
+  });
+  if (error) return { data: null, error: error.message };
+  return {
+    data: data as { ok: boolean; partner_id: string; status: string; is_available: boolean },
+    error: null,
+  };
+}
+
+export async function reviewDeliveryPartner(
+  supabase: SupabaseClient,
+  input: {
+    partnerId: string;
+    action: PartnerReviewAction;
+    note?: string;
+    homeHubId?: string;
+  },
+): Promise<
+  ApiResult<{
+    ok: boolean;
+    partner_id: string;
+    action: PartnerReviewAction;
+    status: string;
+    is_available: boolean;
+    home_hub_id: string | null;
+    review_note: string | null;
+  }>
+> {
+  const trimmed = (input.note ?? '').trim();
+  if (['reject', 'more_info', 'suspend'].includes(input.action) && trimmed.length < 5) {
+    return {
+      data: null,
+      error: `Review note (min 5 characters) is mandatory for ${input.action}.`,
+    };
+  }
+  const { data, error } = await supabase.rpc('review_delivery_partner', {
+    p_partner_id: input.partnerId,
+    p_action: input.action,
+    p_note: trimmed || null,
+    p_home_hub_id: input.homeHubId || null,
+  });
+  if (error) return { data: null, error: error.message };
+  return {
+    data: data as {
+      ok: boolean;
+      partner_id: string;
+      action: PartnerReviewAction;
+      status: string;
+      is_available: boolean;
+      home_hub_id: string | null;
+      review_note: string | null;
+    },
     error: null,
   };
 }
