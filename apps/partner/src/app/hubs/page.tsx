@@ -2,11 +2,13 @@ import { PartnerAvailabilityBanner } from '@/components/PartnerAvailabilityBanne
 import { PartnerCustodyWorklist } from '@/components/PartnerCustodyWorklist';
 import { PartnerKycPanel } from '@/components/PartnerKycPanel';
 import { PartnerLiveData } from '@/components/PartnerLiveData';
+import { PartnerOpsSummary } from '@/components/PartnerOpsSummary';
 
 export default function PartnerSubPage() {
   return (
     <div className="space-y-4">
       <PartnerAvailabilityBanner />
+      <PartnerOpsSummary />
       <PartnerKycPanel />
       <div className="plaz-panel p-6">
         <h1 className="text-lg font-semibold text-white">Hub Receiving &amp; Manifests</h1>
