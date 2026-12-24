@@ -14,3 +14,4 @@ export * from './payments';
 export * from './pod';
 export * from './hub-serviceability';
 export * from './inventory-batches';
+export * from './partner-kyc';

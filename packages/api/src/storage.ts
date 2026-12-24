@@ -105,6 +105,7 @@ export async function requestSignedMediaUrl(params: {
   supabase: SupabaseClient;
   targetType:
     | 'seller_document'
+    | 'partner_document'
     | 'lab_report'
     | 'seller_media'
     | 'order_evidence'

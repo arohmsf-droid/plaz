@@ -76,6 +76,9 @@ Deno.serve(async (req) => {
     } else if (bucket === 'verification-documents') {
       if (parts[1] === 'originals' && parts[2] === 'seller_docs') {
         authorized = Boolean(sellerId && firstSegment === sellerId);
+      } else if (parts[1] === 'originals' && parts[2] === 'partner_docs') {
+        const { data: partnerRow } = await adminClient.from('delivery_partners').select('id').eq('user_id', user.id).maybeSingle();
+        authorized = Boolean(partnerRow?.id && firstSegment === partnerRow.id);
       } else if (parts[1] === 'originals' && parts[2] === 'inspections') {
         authorized = roles.has('quality_inspector');
       } else if (parts[1] === 'disclosures') {
@@ -192,6 +195,8 @@ Deno.serve(async (req) => {
     await adminClient.from('product_images').update(patch).eq('staging_path', path);
   } else if (bucket === 'seller-media') {
     await adminClient.from('seller_media').update(patch).eq('storage_path', path);
+  } else if (bucket === 'verification-documents' && path.includes('/originals/partner_docs/')) {
+    await adminClient.from('partner_documents').update(patch).eq('storage_path', path);
   } else if (bucket === 'identity-documents' || (bucket === 'verification-documents' && path.includes('/originals/seller_docs/'))) {
     await adminClient.from('seller_documents').update(patch).eq('storage_path', path);
     await adminClient.from('lab_reports').update(patch).eq('storage_path', path);

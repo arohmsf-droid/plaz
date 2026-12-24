@@ -25,6 +25,7 @@ Deno.serve(async (req) => {
   const { targetType, targetId, download } = (await req.json()) as {
     targetType?:
       | 'seller_document'
+      | 'partner_document'
       | 'lab_report'
       | 'seller_media'
       | 'order_evidence'
@@ -109,6 +110,25 @@ Deno.serve(async (req) => {
     bucket = doc.bucket_name;
     path = doc.storage_path;
     ttl = isIdentity ? 120 : 300; // 2 min for PAN/ID/bank!
+  } else if (targetType === 'partner_document') {
+    entityTable = 'partner_documents';
+    const { data: pdoc } = await adminClient.from('partner_documents').select('*').eq('id', targetId).maybeSingle();
+    if (!pdoc) return new Response(JSON.stringify({ error: 'Partner document not found' }), { status: 404, headers: corsHeaders });
+    if (pdoc.scan_status !== 'clean') {
+      return new Response(JSON.stringify({ error: 'Partner document unavailable (pending/failed/quarantined scan).' }), { status: 403, headers: corsHeaders });
+    }
+    const { data: dpRow } = await adminClient.from('delivery_partners').select('id').eq('user_id', user.id).maybeSingle();
+    const isIdentity = pdoc.document_scope === 'identity';
+    const authorized =
+      Boolean(dpRow?.id && pdoc.partner_id === dpRow.id) ||
+      roles.has('super_admin') ||
+      roles.has('admin') ||
+      roles.has('ops_manager') ||
+      roles.has('verification_reviewer');
+    if (!authorized) return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: corsHeaders });
+    bucket = pdoc.bucket_name;
+    path = pdoc.storage_path;
+    ttl = isIdentity ? 120 : 300;
   } else if (targetType === 'lab_report') {
     entityTable = 'lab_reports';
     const { data: lab } = await adminClient.from('lab_reports').select('*').eq('id', targetId).maybeSingle();
