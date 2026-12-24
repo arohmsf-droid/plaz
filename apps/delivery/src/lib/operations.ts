@@ -71,6 +71,91 @@ export function isValidTrackingNumber(raw: string): boolean {
   return TRACKING_NUMBER_REGEX.test(normalizeTrackingNumber(raw));
 }
 
+export interface ParsedBarcodeResult {
+  ok: boolean;
+  trackingNumber?: string;
+  error?: string;
+}
+
+/**
+ * Extracts and validates a PLAZ tracking number from a QR code or barcode payload.
+ * Accepts plain `TRK-...` strings or URLs/deep links whose final path segment is a tracking number.
+ */
+export function parseScannedBarcodePayload(raw: string): ParsedBarcodeResult {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Empty barcode or QR payload.' };
+  }
+  let candidate = trimmed;
+  if (/^(https?:\/\/|plaz:\/\/)/i.test(trimmed)) {
+    const withoutQuery = trimmed.split(/[?#]/)[0] ?? '';
+    const parts = withoutQuery.split('/').filter(Boolean);
+    candidate = parts[parts.length - 1] ?? '';
+  }
+  const normalized = normalizeTrackingNumber(candidate);
+  if (!TRACKING_NUMBER_REGEX.test(normalized)) {
+    return {
+      ok: false,
+      error: `Invalid PLAZ tracking number: "${normalized.slice(0, 32)}". Expected TRK-XXXX format.`,
+    };
+  }
+  return { ok: true, trackingNumber: normalized };
+}
+
+/**
+ * Deduplicates rapid repeated barcode scanner callbacks for the same payload.
+ */
+export function createScanDeduper(cooldownMs = 2500) {
+  let lastCode = '';
+  let lastAt = 0;
+  return {
+    shouldAccept(code: string, nowMs = Date.now()): boolean {
+      const normalized = normalizeTrackingNumber(code);
+      if (!normalized) return false;
+      if (normalized === lastCode && nowMs - lastAt < cooldownMs) {
+        return false;
+      }
+      lastCode = normalized;
+      lastAt = nowMs;
+      return true;
+    },
+    reset(): void {
+      lastCode = '';
+      lastAt = 0;
+    },
+  };
+}
+
+/**
+ * Ensures a captured GPS coordinate timestamp is fresh for the current POD event.
+ * Prevents silently reusing stale locations from an earlier stop.
+ */
+export function isFreshGpsTimestamp(
+  isoTimestamp: string | null | undefined,
+  maxAgeMs = 120_000,
+  nowMs = Date.now(),
+): boolean {
+  if (!isoTimestamp) return false;
+  const captured = new Date(isoTimestamp).getTime();
+  if (Number.isNaN(captured)) return false;
+  const age = nowMs - captured;
+  return age >= -5000 && age <= maxAgeMs;
+}
+
+export function isAuthSessionExpiredError(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return /jwt expired|invalid jwt|session.*expired|refresh token.*not found|auth session missing|401/i.test(
+    message,
+  );
+}
+
+export function isNetworkErrorMessage(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return /network request failed|failed to fetch|offline|timed? ?out|econnreset|enotfound/i.test(
+    message,
+  );
+}
+
 export function getNextShipmentStatuses(current: ShipmentStatus): ShipmentStatus[] {
   return SHIPMENT_NEXT_STATUSES[current] ?? [];
 }

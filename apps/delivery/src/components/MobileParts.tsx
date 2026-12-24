@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ActivityIndicator,
+  Image,
   StyleSheet,
   Text,
   TextInput,
@@ -17,6 +18,7 @@ import {
 import type {
   AssignmentRow,
   DeliveryExceptionCategory,
+  GpsCoordinates,
   ShipmentRow,
 } from '../types';
 
@@ -53,23 +55,46 @@ export function PartnerLockoutBanner({ message }: { message: string }) {
 }
 
 export function OfflineStatusIndicator({
+  online,
+  sessionExpired,
   queuedCount,
   lastError,
   onRetry,
+  onReSignIn,
 }: {
+  online: boolean;
+  sessionExpired?: boolean;
   queuedCount: number;
   lastError: string | null;
   onRetry?: () => void;
+  onReSignIn?: () => void;
 }) {
-  if (queuedCount === 0 && !lastError) return null;
+  if (sessionExpired) {
+    return (
+      <View style={styles.lockoutBox}>
+        <Text style={styles.lockoutTitle}>Session Expired</Text>
+        <Text style={styles.lockoutText}>
+          Your authentication session expired. Sign in again before retrying queued actions.
+        </Text>
+        {onReSignIn && (
+          <TouchableOpacity style={styles.smallBtn} onPress={onReSignIn}>
+            <Text style={styles.smallBtnText}>Sign In Again</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  }
+  if (online && queuedCount === 0 && !lastError) return null;
   return (
     <View style={styles.offlineBox}>
       <Text style={styles.offlineText}>
-        {queuedCount > 0
-          ? `${queuedCount} queued action(s) awaiting safe server-verified retry.`
-          : 'Network error detected — pull down to refresh before retrying.'}
+        {!online
+          ? `Offline — showing last loaded data.${queuedCount > 0 ? ` ${queuedCount} action(s) queued.` : ''}`
+          : queuedCount > 0
+            ? `${queuedCount} queued action(s) awaiting safe server-verified retry.`
+            : 'Network error detected — pull down to refresh before retrying.'}
       </Text>
-      {onRetry && queuedCount > 0 && (
+      {online && onRetry && queuedCount > 0 && (
         <TouchableOpacity style={styles.smallBtn} onPress={onRetry}>
           <Text style={styles.smallBtnText}>Retry</Text>
         </TouchableOpacity>
@@ -152,47 +177,99 @@ export function DeliveryTaskCard({
 }
 
 export function LocationPermissionCard({
-  latitude,
-  longitude,
+  coords,
+  capturing,
   warning,
   error,
-  onLatitudeChange,
-  onLongitudeChange,
+  onCapture,
 }: {
-  latitude: string;
-  longitude: string;
+  coords: GpsCoordinates | null;
+  capturing: boolean;
   warning?: string;
   error?: string;
-  onLatitudeChange: (v: string) => void;
-  onLongitudeChange: (v: string) => void;
+  onCapture: () => void;
 }) {
   return (
     <View style={styles.subCard}>
-      <Text style={styles.subTitle}>GPS Evidence (Explicit — No Fallback Coords)</Text>
+      <Text style={styles.subTitle}>Device GPS Evidence (Fresh Capture Required)</Text>
       <Text style={styles.mutedText}>
-        Device GPS auto-capture requires the native Android/EAS dev build (INFRA-04). Enter
-        verified coordinates below; blank or invalid values block POD submission.
+        Captures live coordinates from the Android device. Permission denial or unavailable GPS
+        blocks POD submission — coordinates are never fabricated or silently reused.
       </Text>
-      <View style={styles.rowGap}>
-        <TextInput
-          style={[styles.input, styles.flex1]}
-          keyboardType="numeric"
-          placeholder="Latitude (-90..90)"
-          placeholderTextColor={deliveryTheme.muted}
-          value={latitude}
-          onChangeText={onLatitudeChange}
-        />
-        <TextInput
-          style={[styles.input, styles.flex1]}
-          keyboardType="numeric"
-          placeholder="Longitude (-180..180)"
-          placeholderTextColor={deliveryTheme.muted}
-          value={longitude}
-          onChangeText={onLongitudeChange}
-        />
-      </View>
+      <TouchableOpacity
+        style={styles.gpsBtn}
+        disabled={capturing}
+        onPress={onCapture}
+      >
+        <Text style={styles.btnText}>
+          {capturing ? 'Capturing GPS...' : coords ? 'Re-capture Fresh GPS' : 'Capture Device GPS'}
+        </Text>
+      </TouchableOpacity>
+      {coords && (
+        <Text style={styles.noteText}>
+          Lat: {coords.latitude.toFixed(6)} · Lng: {coords.longitude.toFixed(6)}
+          {coords.accuracyMeters !== undefined ? ` · Accuracy: ±${Math.round(coords.accuracyMeters)}m` : ''}
+          {coords.capturedAt ? `\nCaptured: ${formatShortDate(coords.capturedAt)} UTC` : ''}
+        </Text>
+      )}
       {warning && <Text style={styles.warnText}>{warning}</Text>}
       {error && <Text style={styles.errText}>{error}</Text>}
+    </View>
+  );
+}
+
+export function PodPhotoPreviewCard({
+  uri,
+  sizeBytes,
+  scanStatus,
+  uploading,
+  disabled,
+  onCapture,
+  onUpload,
+  onClear,
+}: {
+  uri: string | null;
+  sizeBytes: number;
+  scanStatus: 'pending' | 'clean' | 'infected' | 'failed' | null;
+  uploading: boolean;
+  disabled: boolean;
+  onCapture: () => void;
+  onUpload: () => void;
+  onClear: () => void;
+}) {
+  return (
+    <View style={styles.subCard}>
+      <Text style={styles.subTitle}>1. Delivery Photograph</Text>
+      {!uri ? (
+        <TouchableOpacity style={styles.gpsBtn} disabled={disabled} onPress={onCapture}>
+          <Text style={styles.btnText}>Open Camera &amp; Take Photo</Text>
+        </TouchableOpacity>
+      ) : (
+        <>
+          <Image source={{ uri }} style={styles.previewImage} resizeMode="cover" />
+          <Text style={styles.mutedText}>
+            Size: {(sizeBytes / 1024).toFixed(1)} KB · Scan: {scanStatus ?? 'not uploaded yet'}
+          </Text>
+          <View style={styles.rowGap}>
+            <TouchableOpacity
+              style={[styles.gpsBtn, styles.flex1]}
+              disabled={disabled || uploading}
+              onPress={onUpload}
+            >
+              <Text style={styles.btnText}>
+                {uploading ? 'Uploading & Scanning...' : scanStatus === 'clean' ? 'Scanned Clean' : 'Upload & Scan'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              disabled={uploading}
+              onPress={onClear}
+            >
+              <Text style={styles.secondaryBtnText}>Retake</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      )}
     </View>
   );
 }
@@ -356,6 +433,19 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     paddingVertical: 10,
     alignItems: 'center',
+  },
+  gpsBtn: {
+    backgroundColor: deliveryTheme.primary,
+    borderRadius: 8,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  previewImage: {
+    width: '100%',
+    height: 180,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: deliveryTheme.border,
   },
   secondaryBtn: {
     borderWidth: 1,

@@ -24,6 +24,10 @@ import {
   transitionShipmentStatusRpc,
 } from './src/lib/api';
 import {
+  captureDeviceGpsLocation,
+  getDeviceConnectivity,
+} from './src/lib/native';
+import {
   canSafelyRetryOfflineAction,
   canSubmitDropAndGoPod,
   formatInr,
@@ -32,6 +36,9 @@ import {
   getNextShipmentStatuses,
   getPartnerLockoutMessage,
   humanizeStatus,
+  isAuthSessionExpiredError,
+  isFreshGpsTimestamp,
+  isNetworkErrorMessage,
   isPartnerActive,
   isValidTrackingNumber,
   normalizeTrackingNumber,
@@ -46,13 +53,16 @@ import {
   LocationPermissionCard,
   OfflineStatusIndicator,
   PartnerLockoutBanner,
+  PodPhotoPreviewCard,
   ShipmentCard,
 } from './src/components/MobileParts';
+import { BarcodeScannerModal } from './src/components/BarcodeScannerModal';
 import type {
   AssignmentRow,
   DeliveryAuthorisationRow,
   DeliveryExceptionCategory,
   DeliveryTab,
+  GpsCoordinates,
   HubOption,
   NotificationRow,
   OfflineActionItem,
@@ -76,7 +86,9 @@ export default function App() {
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
 
+  const [isOnline, setIsOnline] = useState(true);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
@@ -92,6 +104,7 @@ export default function App() {
   const [offlineQueue, setOfflineQueue] = useState<OfflineActionItem[]>([]);
 
   // Hub scan state
+  const [scannerVisible, setScannerVisible] = useState(false);
   const [scanInput, setScanInput] = useState('');
   const [selectedHubId, setSelectedHubId] = useState<string>('');
   const [hubNote, setHubNote] = useState('');
@@ -103,10 +116,14 @@ export default function App() {
 
   // Drop-and-Go POD state
   const [podShipmentId, setPodShipmentId] = useState<string>('');
+  const [podPhotoUri, setPodPhotoUri] = useState<string | null>(null);
+  const [podPhotoMime, setPodPhotoMime] = useState<string>('image/jpeg');
+  const [podPhotoSize, setPodPhotoSize] = useState<number>(0);
   const [podEvidenceId, setPodEvidenceId] = useState<string>('');
   const [podScanStatus, setPodScanStatus] = useState<'pending' | 'clean' | 'infected' | 'failed' | null>(null);
-  const [podLatInput, setPodLatInput] = useState('');
-  const [podLngInput, setPodLngInput] = useState('');
+  const [podGpsCoords, setPodGpsCoords] = useState<GpsCoordinates | null>(null);
+  const [podGpsWarning, setPodGpsWarning] = useState<string | undefined>(undefined);
+  const [podGpsError, setPodGpsError] = useState<string | undefined>(undefined);
   const [podNote, setPodNote] = useState('');
   const [podMessage, setPodMessage] = useState<string | null>(null);
 
@@ -129,14 +146,32 @@ export default function App() {
     return map;
   }, [authorisations]);
 
+  const refreshConnectivity = useCallback(async () => {
+    const state = await getDeviceConnectivity();
+    setIsOnline(state.online);
+    return state.online;
+  }, []);
+
   const loadDashboard = useCallback(async (uid: string, isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
     setDataError(null);
+    const online = await refreshConnectivity();
+    if (!online) {
+      setDataError('Device is offline. Showing last loaded read-only data.');
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     const res = await fetchPartnerDashboardData(uid);
     if (res.error || !res.data) {
-      setDataError(res.error ?? 'Failed to load partner workspace.');
+      const msg = res.error ?? 'Failed to load partner workspace.';
+      if (isAuthSessionExpiredError(msg)) {
+        setSessionExpired(true);
+      }
+      setDataError(msg);
     } else {
+      setSessionExpired(false);
       setProfile(res.data.profile);
       setIsAvailable(Boolean(res.data.profile?.is_available));
       setAssignments(res.data.assignments);
@@ -150,7 +185,15 @@ export default function App() {
     }
     setLoading(false);
     setRefreshing(false);
-  }, [selectedHubId]);
+  }, [selectedHubId, refreshConnectivity]);
+
+  useEffect(() => {
+    void refreshConnectivity();
+    const timer = setInterval(() => {
+      void refreshConnectivity();
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [refreshConnectivity]);
 
   useEffect(() => {
     if (!deliverySupabase) return;
@@ -160,6 +203,13 @@ export default function App() {
         void loadDashboard(data.user.id);
       }
     });
+    const { data: sub } = deliverySupabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || (!session && event === 'TOKEN_REFRESHED')) {
+        setSessionExpired(event === 'TOKEN_REFRESHED');
+        setUserId(null);
+      }
+    });
+    return () => sub.subscription.unsubscribe();
   }, [loadDashboard]);
 
   async function withActionLock(key: string, fn: () => Promise<void>) {
@@ -205,6 +255,7 @@ export default function App() {
       setLoading(false);
       return;
     }
+    setSessionExpired(false);
     setUserId(data.user.id);
     await loadDashboard(data.user.id);
   }
@@ -220,8 +271,13 @@ export default function App() {
     setNotifications([]);
     setIsAvailable(false);
     setOfflineQueue([]);
+    setSessionExpired(false);
     setActionMessage(null);
     setPodMessage(null);
+    setPodPhotoUri(null);
+    setPodEvidenceId('');
+    setPodScanStatus(null);
+    setPodGpsCoords(null);
   }
 
   async function handleToggleAvailability(nextValue: boolean) {
@@ -235,6 +291,7 @@ export default function App() {
       const res = await partnerSetAvailabilityRpc(nextValue);
       if (res.error || !res.data) {
         setIsAvailable(!nextValue);
+        if (isAuthSessionExpiredError(res.error)) setSessionExpired(true);
         setDataError(res.error ?? 'Unable to update availability.');
       } else {
         setIsAvailable(res.data.is_available);
@@ -254,10 +311,31 @@ export default function App() {
     await withActionLock(`assign:${assignment.id}`, async () => {
       setDataError(null);
       setActionMessage(null);
+      const online = await refreshConnectivity();
+      if (!online) {
+        setOfflineQueue((prev) => [
+          ...prev,
+          {
+            id: `${assignment.id}-${Date.now()}`,
+            kind: 'assignment_status',
+            targetId: assignment.id,
+            expectedFromStatus: assignment.status,
+            nextStatus,
+            queuedAt: new Date().toISOString(),
+          },
+        ]);
+        setActionMessage('Offline: queued assignment update for safe retry when back online.');
+        return;
+      }
       const res = await transitionAssignmentStatusRpc(assignment.id, nextStatus);
       if (res.error) {
+        if (isAuthSessionExpiredError(res.error)) {
+          setSessionExpired(true);
+          setDataError(res.error);
+          return;
+        }
         setDataError(res.error);
-        if (/network|fetch/i.test(res.error)) {
+        if (isNetworkErrorMessage(res.error)) {
           setOfflineQueue((prev) => [
             ...prev,
             {
@@ -294,6 +372,7 @@ export default function App() {
         hubId,
       });
       if (res.error) {
+        if (isAuthSessionExpiredError(res.error)) setSessionExpired(true);
         setDataError(res.error);
         return;
       }
@@ -321,13 +400,25 @@ export default function App() {
 
   async function handleSafeRetryOfflineQueue() {
     if (!userId || offlineQueue.length === 0) return;
-    await loadDashboard(userId, true);
+    const online = await refreshConnectivity();
+    if (!online) {
+      setDataError('Still offline — cannot verify server state before retrying.');
+      return;
+    }
+    const fresh = await fetchPartnerDashboardData(userId);
+    if (fresh.error || !fresh.data) {
+      if (isAuthSessionExpiredError(fresh.error)) setSessionExpired(true);
+      setDataError(fresh.error ?? 'Could not fetch authoritative server state.');
+      return;
+    }
+    const serverAssignments = fresh.data.assignments;
+    const serverShipments = fresh.data.shipments;
     const remaining: OfflineActionItem[] = [];
     for (const item of offlineQueue) {
       const current =
         item.kind === 'assignment_status'
-          ? assignments.find((a) => a.id === item.targetId)?.status
-          : shipments.find((s) => s.id === item.targetId)?.status;
+          ? serverAssignments.find((a) => a.id === item.targetId)?.status
+          : serverShipments.find((s) => s.id === item.targetId)?.status;
       const check = canSafelyRetryOfflineAction(item, current);
       if (!check.allowed) {
         setActionMessage(check.reason ?? 'Skipped stale queued action.');
@@ -346,9 +437,9 @@ export default function App() {
     await loadDashboard(userId, true);
   }
 
-  async function captureAndUploadPod(shipment: ShipmentRow) {
-    if (!userId || !activePartner) {
-      setPodMessage('Only active, approved partners may upload delivery evidence.');
+  async function handleCapturePodPhoto() {
+    if (!activePartner) {
+      setPodMessage('Only active, approved partners may capture delivery evidence.');
       return;
     }
     const perm = await ImagePicker.requestCameraPermissionsAsync();
@@ -362,9 +453,17 @@ export default function App() {
     });
     if (result.canceled || !result.assets[0]) return;
     const asset = result.assets[0];
-    const mime = asset.mimeType || 'image/jpeg';
-    const size = asset.fileSize || 0;
-    if (size <= 0) {
+    setPodPhotoUri(asset.uri);
+    setPodPhotoMime(asset.mimeType || 'image/jpeg');
+    setPodPhotoSize(asset.fileSize || 0);
+    setPodEvidenceId('');
+    setPodScanStatus(null);
+    setPodMessage('Photo captured. Review preview, then tap "Upload & Scan".');
+  }
+
+  async function handleUploadPodPhoto(shipment: ShipmentRow) {
+    if (!userId || !activePartner || !podPhotoUri) return;
+    if (podPhotoSize <= 0) {
       setPodMessage('Unable to verify photo byte size. Retake the photo.');
       return;
     }
@@ -376,7 +475,7 @@ export default function App() {
       return;
     }
     await withActionLock('pod-upload', async () => {
-      setPodMessage('Uploading and scanning delivery photograph...');
+      setPodMessage('Uploading to private storage and running malware scan...');
       const linkedAssignment = assignments.find((a) => a.shipment_id === shipment.id);
       const up = await uploadDeliveryEvidence({
         orderId: shipment.order_id,
@@ -385,9 +484,9 @@ export default function App() {
         uploadedBy: userId,
         stage: 'delivery_pod',
         evidenceId,
-        uri: asset.uri,
-        mimeType: mime,
-        sizeBytes: size,
+        uri: podPhotoUri,
+        mimeType: podPhotoMime,
+        sizeBytes: podPhotoSize,
         notes: podNote.trim() || undefined,
       });
       setPodMessage(up.message);
@@ -396,10 +495,35 @@ export default function App() {
     });
   }
 
+  async function handleCaptureGps() {
+    await withActionLock('pod-gps', async () => {
+      setPodGpsError(undefined);
+      setPodGpsWarning(undefined);
+      const res = await captureDeviceGpsLocation();
+      if (!res.ok || !res.coords) {
+        setPodGpsCoords(null);
+        setPodGpsError(res.error ?? 'Failed to capture GPS position.');
+        return;
+      }
+      setPodGpsCoords(res.coords);
+      setPodGpsWarning(res.warning);
+    });
+  }
+
   async function handleSubmitPod(shipment: ShipmentRow) {
     if (!userId) return;
+    if (!isFreshGpsTimestamp(podGpsCoords?.capturedAt)) {
+      setPodMessage('GPS reading is stale or missing. Tap "Re-capture Fresh GPS" before submitting POD.');
+      return;
+    }
     const auth = authByOrderId.get(shipment.order_id);
-    const gpsValidation = validateGpsCoordinates(podLatInput, podLngInput);
+    const gpsValidation = podGpsCoords
+      ? validateGpsCoordinates(
+          podGpsCoords.latitude,
+          podGpsCoords.longitude,
+          podGpsCoords.accuracyMeters,
+        )
+      : { valid: false, error: 'Capture fresh device GPS first.' };
     const readiness = canSubmitDropAndGoPod({
       partnerStatus: profile?.status,
       shipmentStatus: shipment.status,
@@ -422,12 +546,17 @@ export default function App() {
         deliveryNote: podNote,
       });
       if (res.error || !res.data) {
+        if (isAuthSessionExpiredError(res.error)) setSessionExpired(true);
         setPodMessage(res.error ?? 'POD submission failed.');
         return;
       }
-      setPodMessage(`Drop-and-Go POD confirmed (record ${res.data.pod_record_id.slice(0, 8)}).`);
+      setPodMessage(`Drop-and-Go POD confirmed by server (record ${res.data.pod_record_id.slice(0, 8)}).`);
+      setPodPhotoUri(null);
+      setPodPhotoSize(0);
       setPodEvidenceId('');
       setPodScanStatus(null);
+      setPodGpsCoords(null);
+      setPodGpsWarning(undefined);
       setPodNote('');
       await loadDashboard(userId, true);
     });
@@ -437,12 +566,14 @@ export default function App() {
   const scannedShipment = normalizedScan
     ? shipments.find((s) => normalizeTrackingNumber(s.tracking_number) === normalizedScan)
     : undefined;
+  const scannedAssignment = scannedShipment
+    ? assignments.find((a) => a.shipment_id === scannedShipment.id)
+    : undefined;
+
   const activePodShipment =
     shipments.find((s) => s.id === podShipmentId) ??
     shipments.find((s) => s.status === 'out_for_delivery');
   const activePodAuth = activePodShipment ? authByOrderId.get(activePodShipment.order_id) : undefined;
-  const gpsLiveValidation =
-    podLatInput || podLngInput ? validateGpsCoordinates(podLatInput, podLngInput) : { valid: false };
 
   const activeAssignments = assignments.filter(
     (a) => !['completed', 'failed', 'cancelled'].includes(a.status),
@@ -459,6 +590,15 @@ export default function App() {
   return (
     <SafeAreaView style={styles.root}>
       <StatusBar style="light" />
+      <BarcodeScannerModal
+        visible={scannerVisible}
+        onClose={() => setScannerVisible(false)}
+        onTrackingScanned={(trk) => {
+          setScannerVisible(false);
+          setScanInput(trk);
+          setActionMessage(`Scanned ${trk} — verify shipment details before confirming transition.`);
+        }}
+      />
       <View style={styles.header}>
         <View style={styles.brandRow}>
           <View style={styles.logo}>
@@ -475,7 +615,7 @@ export default function App() {
           <Text style={styles.availLabel}>{isAvailable ? 'Online' : 'Offline'}</Text>
           <Switch
             value={isAvailable}
-            disabled={!activePartner || busyKey === 'availability'}
+            disabled={!activePartner || busyKey === 'availability' || !isOnline}
             onValueChange={(v: boolean) => void handleToggleAvailability(v)}
           />
         </View>
@@ -504,9 +644,12 @@ export default function App() {
 
         {lockoutMessage && <PartnerLockoutBanner message={lockoutMessage} />}
         <OfflineStatusIndicator
+          online={isOnline}
+          sessionExpired={sessionExpired}
           queuedCount={offlineQueue.length}
           lastError={dataError}
           onRetry={() => void handleSafeRetryOfflineQueue()}
+          onReSignIn={() => void handleSignOut()}
         />
 
         {isDeliverySupabaseConfigured && !userId && (
@@ -558,7 +701,7 @@ export default function App() {
               </View>
             </View>
             <Text style={styles.bodyText}>
-              Completed payouts (recorded): {formatInr(completedPayout)}
+              Network: {isOnline ? 'Connected' : 'Offline'} · Recorded payouts: {formatInr(completedPayout)}
             </Text>
             {notifications.length > 0 && (
               <View style={styles.sectionGap}>
@@ -646,11 +789,14 @@ export default function App() {
 
         {tab === 'hubs' && userId && (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Hub Transfer &amp; Scan Intake</Text>
-            <Text style={styles.bodyText}>
-              Enter or scan a tracking number (camera QR/barcode module requires native dev build,
-              INFRA-04). Only server-assigned shipments can be transitioned.
-            </Text>
+            <Text style={styles.cardTitle}>Hub Transfer &amp; Native Scan Intake</Text>
+            <TouchableOpacity
+              style={styles.button}
+              onPress={() => setScannerVisible(true)}
+            >
+              <Text style={styles.buttonText}>Scan QR / Barcode with Camera</Text>
+            </TouchableOpacity>
+            <Text style={styles.metaText}>Manual fallback entry:</Text>
             <TextInput
               style={styles.input}
               autoCapitalize="characters"
@@ -691,13 +837,19 @@ export default function App() {
             />
             {scannedShipment && (
               <ShipmentCard shipment={scannedShipment}>
+                {scannedAssignment && (
+                  <Text style={styles.metaText}>
+                    Assignment: {humanizeStatus(scannedAssignment.assignment_type)} ·{' '}
+                    {humanizeStatus(scannedAssignment.status)}
+                  </Text>
+                )}
                 {activePartner && (
                   <View style={styles.actionWrap}>
                     {getNextShipmentStatuses(scannedShipment.status).map((ns) => (
                       <TouchableOpacity
                         key={ns}
                         style={ns === 'exception' || ns === 'returned' ? styles.dangerBtnSmall : styles.smallActionBtn}
-                        disabled={busyKey === `ship:${scannedShipment.id}`}
+                        disabled={busyKey === `ship:${scannedShipment.id}` || !isOnline}
                         onPress={() =>
                           void handleShipmentTransition(
                             scannedShipment,
@@ -721,9 +873,8 @@ export default function App() {
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Drop-and-Go Proof of Delivery</Text>
             <Text style={styles.bodyText}>
-              Morning slot rule: leave parcel at the customer&apos;s authorised drop location, upload
-              a clean-scanned photo, provide verified GPS coordinates, and submit via
-              submit_delivery_pod(). No mandatory doorstep OTP.
+              Morning slot rule: leave parcel at customer&apos;s authorised drop location, upload a
+              clean-scanned photo, capture fresh device GPS, and confirm via submit_delivery_pod().
             </Text>
             {!activePodShipment ? (
               <EmptyState
@@ -743,13 +894,27 @@ export default function App() {
                     <Text style={styles.metaText}>Instructions: {activePodAuth.drop_instructions}</Text>
                   )}
                 </ShipmentCard>
+                <PodPhotoPreviewCard
+                  uri={podPhotoUri}
+                  sizeBytes={podPhotoSize}
+                  scanStatus={podScanStatus}
+                  uploading={busyKey === 'pod-upload'}
+                  disabled={!activePartner || !isOnline}
+                  onCapture={() => void handleCapturePodPhoto()}
+                  onUpload={() => void handleUploadPodPhoto(activePodShipment)}
+                  onClear={() => {
+                    setPodPhotoUri(null);
+                    setPodPhotoSize(0);
+                    setPodEvidenceId('');
+                    setPodScanStatus(null);
+                  }}
+                />
                 <LocationPermissionCard
-                  latitude={podLatInput}
-                  longitude={podLngInput}
-                  warning={gpsLiveValidation.warning}
-                  error={podLatInput || podLngInput ? gpsLiveValidation.error : undefined}
-                  onLatitudeChange={setPodLatInput}
-                  onLongitudeChange={setPodLngInput}
+                  coords={podGpsCoords}
+                  capturing={busyKey === 'pod-gps'}
+                  warning={podGpsWarning}
+                  error={podGpsError}
+                  onCapture={() => void handleCaptureGps()}
                 />
                 <TextInput
                   style={styles.input}
@@ -759,22 +924,8 @@ export default function App() {
                   onChangeText={setPodNote}
                 />
                 <TouchableOpacity
-                  style={styles.button}
-                  disabled={!activePartner || busyKey === 'pod-upload'}
-                  onPress={() => void captureAndUploadPod(activePodShipment)}
-                >
-                  <Text style={styles.buttonText}>
-                    {busyKey === 'pod-upload' ? 'Uploading...' : 'Capture & Upload Proof Photo'}
-                  </Text>
-                </TouchableOpacity>
-                {podEvidenceId ? (
-                  <Text style={styles.metaText}>
-                    Evidence: {podEvidenceId.slice(0, 8)} · Scan: {podScanStatus ?? 'pending'}
-                  </Text>
-                ) : null}
-                <TouchableOpacity
                   style={styles.successBtn}
-                  disabled={!activePartner || busyKey === 'pod-submit'}
+                  disabled={!activePartner || busyKey === 'pod-submit' || !isOnline}
                   onPress={() => void handleSubmitPod(activePodShipment)}
                 >
                   <Text style={styles.buttonText}>
@@ -791,7 +942,15 @@ export default function App() {
                     <TouchableOpacity
                       key={s.id}
                       style={[styles.chip, activePodShipment?.id === s.id && styles.chipActive]}
-                      onPress={() => setPodShipmentId(s.id)}
+                      onPress={() => {
+                        setPodShipmentId(s.id);
+                        setPodGpsCoords(null);
+                        setPodGpsWarning(undefined);
+                        setPodGpsError(undefined);
+                        setPodPhotoUri(null);
+                        setPodEvidenceId('');
+                        setPodScanStatus(null);
+                      }}
                     >
                       <Text style={styles.chipText}>{s.tracking_number}</Text>
                     </TouchableOpacity>

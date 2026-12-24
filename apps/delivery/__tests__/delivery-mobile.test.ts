@@ -3,13 +3,18 @@ import {
   DELIVERY_EXCEPTION_CATEGORIES,
   canSafelyRetryOfflineAction,
   canSubmitDropAndGoPod,
+  createScanDeduper,
   formatInr,
   getNextAssignmentStatuses,
   getNextShipmentStatuses,
   getPartnerLockoutMessage,
+  isAuthSessionExpiredError,
+  isFreshGpsTimestamp,
+  isNetworkErrorMessage,
   isPartnerActive,
   isValidTrackingNumber,
   normalizeTrackingNumber,
+  parseScannedBarcodePayload,
   validateExceptionReport,
   validateGpsCoordinates,
 } from '../src/lib/operations';
@@ -173,5 +178,51 @@ describe('delivery mobile exceptions, offline retry & evidence meta', () => {
   it('formats INR payouts safely', () => {
     expect(formatInr(125.5)).toBe('₹125.50');
     expect(formatInr(null)).toBe('₹0.00');
+  });
+});
+
+describe('delivery mobile F12.6A native scan, GPS freshness & session helpers', () => {
+  it('parses plain and deep-link QR/barcode payloads and rejects malformed codes', () => {
+    expect(parseScannedBarcodePayload('TRK-20261224-ABCD')).toEqual({
+      ok: true,
+      trackingNumber: 'TRK-20261224-ABCD',
+    });
+    expect(parseScannedBarcodePayload('plaz://track/trk-20261224-wxyz')).toEqual({
+      ok: true,
+      trackingNumber: 'TRK-20261224-WXYZ',
+    });
+    expect(parseScannedBarcodePayload('https://plaz.in/s/TRK-99887766?foo=1')).toEqual({
+      ok: true,
+      trackingNumber: 'TRK-99887766',
+    });
+    expect(parseScannedBarcodePayload('').ok).toBe(false);
+    expect(parseScannedBarcodePayload('BAD-123').ok).toBe(false);
+  });
+
+  it('deduplicates rapid duplicate barcode scans within cooldown', () => {
+    const deduper = createScanDeduper(2500);
+    expect(deduper.shouldAccept('TRK-AAAA1111', 1000)).toBe(true);
+    expect(deduper.shouldAccept('trk-aaaa1111', 2000)).toBe(false);
+    expect(deduper.shouldAccept('TRK-AAAA1111', 4000)).toBe(true);
+    expect(deduper.shouldAccept('TRK-BBBB2222', 4100)).toBe(true);
+    deduper.reset();
+    expect(deduper.shouldAccept('TRK-BBBB2222', 4200)).toBe(true);
+  });
+
+  it('enforces fresh GPS timestamps for Drop-and-Go POD', () => {
+    const now = Date.parse('2026-12-24T05:30:00.000Z');
+    expect(isFreshGpsTimestamp('2026-12-24T05:29:00.000Z', 120_000, now)).toBe(true);
+    expect(isFreshGpsTimestamp('2026-12-24T05:25:00.000Z', 120_000, now)).toBe(false);
+    expect(isFreshGpsTimestamp(null, 120_000, now)).toBe(false);
+    expect(isFreshGpsTimestamp('not-a-date', 120_000, now)).toBe(false);
+  });
+
+  it('classifies auth-session expiry and network failures cleanly', () => {
+    expect(isAuthSessionExpiredError('JWT expired')).toBe(true);
+    expect(isAuthSessionExpiredError('Auth session missing!')).toBe(true);
+    expect(isAuthSessionExpiredError('Row level security violation')).toBe(false);
+    expect(isNetworkErrorMessage('Network request failed')).toBe(true);
+    expect(isNetworkErrorMessage('TypeError: Failed to fetch')).toBe(true);
+    expect(isNetworkErrorMessage('Invalid tracking number')).toBe(false);
   });
 });

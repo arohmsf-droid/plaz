@@ -12,16 +12,43 @@
       "supportsTablet": false,
       "bundleIdentifier": "com.plaz.delivery",
       "infoPlist": {
-        "NSCameraUsageDescription": "Capture Proof of Delivery photos and scan shipment labels.",
+        "NSCameraUsageDescription": "Capture Proof of Delivery photos and scan shipment QR/barcodes.",
         "NSLocationWhenInUseUsageDescription": "Record verified GPS evidence when completing Drop-and-Go deliveries."
       }
     },
     "android": {
       "package": "com.plaz.delivery",
-      "permissions": ["CAMERA", "ACCESS_FINE_LOCATION"],
+      "versionCode": 1,
+      "permissions": [
+        "CAMERA",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_NETWORK_STATE"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#0B1F3A"
       }
-    }
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow PLAZ Delivery to access the camera to scan shipment labels and capture Proof of Delivery photos."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow PLAZ Delivery to capture your GPS coordinates for Drop-and-Go Proof of Delivery verification."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow PLAZ Delivery to take delivery proof photographs.",
+          "photosPermission": "Allow PLAZ Delivery to access selected evidence images."
+        }
+      ]
+    ]
   }
 }
