@@ -33,6 +33,8 @@ export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
   const [facilityId, setFacilityId] = useState('');
   const [premisesLabel, setPremisesLabel] = useState('');
   const [certScope, setCertScope] = useState('');
+  const [replacesDocumentId, setReplacesDocumentId] = useState('');
+  const [nextVersion, setNextVersion] = useState(1);
   const [productId, setProductId] = useState('');
   const [batchId, setBatchId] = useState('');
   const [sampleLabel, setSampleLabel] = useState('');
@@ -137,6 +139,19 @@ export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
       onProgress: setProgress,
       commitMetadata: async (checksumHex) => {
         if (mode === 'identity_doc' || mode === 'regulatory_doc') {
+          const replacesId = replacesDocumentId.trim() || null;
+          let resolvedVersion = Math.max(1, nextVersion);
+          if (replacesId) {
+            const { data: prevDoc } = await supabase
+              .from('seller_documents')
+              .select('version')
+              .eq('id', replacesId)
+              .eq('seller_id', seller.id)
+              .maybeSingle();
+            if (prevDoc?.version) {
+              resolvedVersion = Number(prevDoc.version) + 1;
+            }
+          }
           return await supabase.from('seller_documents').insert({
             id: recordId,
             seller_id: seller.id,
@@ -147,6 +162,8 @@ export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
             document_number: docNumber.trim() || null,
             premises_label: premisesLabel.trim() || null,
             certification_scope: certScope.trim() || null,
+            replaces_document_id: replacesId,
+            version: resolvedVersion,
             storage_path: path,
             mime_type: file.type,
             file_size_bytes: file.size,
@@ -269,6 +286,18 @@ export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
 
         {(mode === 'identity_doc' || mode === 'regulatory_doc' || mode === 'lab_report') && (
           <input placeholder={mode === 'lab_report' ? 'Report Number' : 'Document Number'} value={docNumber} onChange={(e) => setDocNumber(e.target.value)} className="rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-xs text-white" />
+        )}
+
+        {(mode === 'identity_doc' || mode === 'regulatory_doc') && (
+          <input
+            placeholder="Replaces Rejected Doc UUID (optional)"
+            value={replacesDocumentId}
+            onChange={(e) => {
+              setReplacesDocumentId(e.target.value);
+              if (!e.target.value.trim()) setNextVersion(1);
+            }}
+            className="rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-xs text-white"
+          />
         )}
 
         {(mode === 'regulatory_doc' || mode === 'seller_media') && (

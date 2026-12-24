@@ -142,6 +142,9 @@ export function SellerDocumentsList() {
               {r.status === 'rejected' && r.rejection_reason && (
                 <div className="rounded border border-rose-400/25 bg-rose-500/10 p-2 text-[11px] text-rose-100">
                   <strong>Action required (resubmit above):</strong> {r.rejection_reason}
+                  <div className="mt-1 text-[10px] text-rose-200/80">
+                    Replaces Doc UUID: <code className="select-all text-sky-200">{r.id}</code>
+                  </div>
                 </div>
               )}
             </div>

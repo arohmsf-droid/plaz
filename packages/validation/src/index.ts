@@ -21,21 +21,64 @@ export const fssaiNumberSchema = z
   .trim()
   .regex(/^\d{14}$/, 'FSSAI license number must be exactly 14 digits');
 
+export const panSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'PAN must be 10 characters (e.g. ABCDE1234F)');
+
+export function maskPan(pan: string | null | undefined): string | null {
+  if (!pan) return null;
+  const clean = pan.trim().toUpperCase();
+  if (clean.length !== 10) return '••••••';
+  return `•••••${clean.slice(5, 9)}•`;
+}
+
 export const sellerOnboardingSchema = z.object({
   businessName: z.string().trim().min(2).max(160),
   legalEntityName: z.string().trim().min(2).max(200).optional(),
+  legalEntityType: z
+    .enum([
+      'individual',
+      'sole_proprietorship',
+      'partnership',
+      'llp',
+      'private_limited',
+      'fpo_cooperative',
+      'other',
+    ])
+    .optional(),
   email: z.string().trim().email(),
   phone: z.string().trim().regex(/^\+?[1-9]\d{9,14}$/, 'Enter a valid phone number'),
   addressLine1: z.string().trim().min(5).max(200).optional(),
   city: z.string().trim().min(2).max(100),
   state: z.string().trim().min(2).max(100),
   postalCode: z.string().trim().regex(/^\d{6}$/, 'Enter a valid 6-digit postal code'),
+  pickupAddressLine1: z.string().trim().min(5).max(200).optional(),
+  pickupCity: z.string().trim().min(2).max(100).optional(),
+  pickupState: z.string().trim().min(2).max(100).optional(),
+  pickupPostalCode: z.string().trim().regex(/^\d{6}$/, 'Enter a valid 6-digit pickup postal code').optional(),
+  pan: panSchema.optional(),
   fssaiLicenseNumber: fssaiNumberSchema.optional(),
   gstin: z
     .string()
     .trim()
     .regex(/^[0-9A-Z]{15}$/, 'GSTIN must be 15 uppercase alphanumeric characters')
     .optional(),
+  payoutAccountLast4: z
+    .string()
+    .trim()
+    .regex(/^\d{4}$/, 'Enter only the last 4 digits of the bank account')
+    .optional(),
+  payoutIfsc: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z]{4}0[A-Z0-9]{6}$/, 'Enter a valid 11-character IFSC code')
+    .optional(),
+  agreementAccepted: z.boolean().refine((v) => v === true, {
+    message: 'You must accept the PLAZ Seller Agreement to submit onboarding.',
+  }),
 });
 export type SellerOnboardingInput = z.infer<typeof sellerOnboardingSchema>;
 

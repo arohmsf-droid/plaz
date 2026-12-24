@@ -17,6 +17,7 @@ import { AdminLogisticsOpsPanel } from '@/components/AdminLogisticsOpsPanel';
 import { AdminPaymentsControlPanel } from '@/components/AdminPaymentsControlPanel';
 import { AdminProductApprovalPanel } from '@/components/AdminProductApprovalPanel';
 import { AdminReconciliationPanel } from '@/components/AdminReconciliationPanel';
+import { AdminSellerReviewPanel } from '@/components/AdminSellerReviewPanel';
 import { LiveTableBrowser } from '@/components/LiveTableBrowser';
 import { AdminOperationsPanel } from '@/components/AdminOperationsPanel';
 
@@ -30,8 +31,7 @@ const TABLE_VIEWS: Record<
 > = {
   sellers: {
     table: 'sellers',
-    columns: ['id', 'business_name', 'city', 'state', 'fssai_license_number', 'status'],
-    action: { column: 'status', approveValue: 'active', rejectValue: 'suspended' },
+    columns: ['id', 'business_name', 'city', 'state', 'postal_code', 'fssai_license_number', 'status', 'lifecycle_status'],
   },
   kyc: {
     table: 'seller_documents',
@@ -205,6 +205,12 @@ export default async function AdminSectionPage({ params }: SectionPageProps) {
         </div>
       )}
       {item.slug === 'offers' && <OfferCapacitySimulator />}
+      {item.slug === 'sellers' && (
+        <div className="space-y-4">
+          <AdminSellerReviewPanel />
+          <DocumentViewerPanel defaultTargetType="seller_document" />
+        </div>
+      )}
       {item.slug === 'kyc' && (
         <div className="space-y-4">
           <AdminKycReviewPanel />
