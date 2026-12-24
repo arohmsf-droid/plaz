@@ -8,6 +8,7 @@ import {
   createBrowserSupabaseClient,
   createOrderFromCart,
   fetchCustomerCart,
+  formatServiceabilityError,
   generateCheckoutIdempotencyKey,
   isSupabaseConfigured,
   previewCartCheckout,
@@ -97,7 +98,7 @@ export default function CheckoutPage() {
     const res = await previewCartCheckout(supabase, addressId);
     if (res.error || !res.data) {
       setPreview(null);
-      setPreviewError(res.error ?? 'Could not calculate checkout summary.');
+      setPreviewError(formatServiceabilityError(res.error ?? 'Could not calculate checkout summary.'));
     } else {
       setPreview(res.data);
     }
@@ -131,7 +132,7 @@ export default function CheckoutPage() {
     });
     setSubmitting(false);
     if (res.error || !res.data) {
-      setSubmitError(res.error ?? 'Order creation failed.');
+      setSubmitError(formatServiceabilityError(res.error ?? 'Order creation failed.'));
       return;
     }
     // Rotate idempotency key for future orders and redirect to live orders history
@@ -297,6 +298,11 @@ export default function CheckoutPage() {
                 <dt>Total Payable</dt>
                 <dd>₹{Number(preview.grand_total_inr).toFixed(2)}</dd>
               </div>
+              {preview.seller_groups.length > 0 && preview.seller_groups.every((g) => g.serviceable !== false) && (
+                <div className="rounded border border-emerald-400/30 bg-emerald-500/10 p-2 text-[11px] text-emerald-100">
+                  Delivery available to selected PIN code.
+                </div>
+              )}
             </dl>
           )}
         </div>

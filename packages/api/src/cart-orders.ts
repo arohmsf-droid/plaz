@@ -39,6 +39,27 @@ export interface CheckoutPreviewGroup {
   weight_kg: number;
   requires_cold_chain: boolean;
   customer_delivery_charge_inr: number;
+  serviceable?: boolean;
+  origin_hub_id?: string | null;
+  origin_hub_code?: string | null;
+  destination_hub_id?: string | null;
+  destination_hub_code?: string | null;
+}
+
+export function formatServiceabilityError(message: string): string {
+  if (/customer_delivery_not_serviceable/i.test(message)) {
+    return 'Delivery not available to this PIN code.';
+  }
+  if (/seller_pickup_not_serviceable/i.test(message)) {
+    return 'Seller pickup is currently unavailable for one or more items in your cart.';
+  }
+  if (/invalid_customer_postal_code/i.test(message)) {
+    return 'Your selected delivery address PIN code needs correction (6 numeric digits required).';
+  }
+  if (/invalid_seller_postal_code/i.test(message)) {
+    return 'Seller pickup address PIN code is unavailable.';
+  }
+  return message;
 }
 
 export interface CheckoutPreviewItem {
