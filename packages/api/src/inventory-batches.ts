@@ -170,3 +170,37 @@ export async function fetchAvailableProductBatches(
   if (error) return { data: null, error: error.message };
   return { data: (data ?? []) as ProductBatchRow[], error: null };
 }
+
+export interface BatchAvailabilitySummary {
+  totalAvailable: number;
+  activeBatchCount: number;
+  nearestExpiry: string | null;
+  batches: ProductBatchRow[];
+}
+
+/** Client-side defense-in-depth filter matching get_available_product_batches(). */
+export function summarizeBatchAvailability(
+  batches: ProductBatchRow[],
+  todayIso?: string,
+  nowIso?: string,
+): BatchAvailabilitySummary {
+  const today = todayIso ?? new Date().toISOString().slice(0, 10);
+  const now = nowIso ?? new Date().toISOString();
+  const valid = batches.filter((b) => {
+    if (!Number.isFinite(b.available_quantity) || b.available_quantity <= 0) return false;
+    if (b.expires_at && b.expires_at < today) return false;
+    if (b.preorder_closes_at && b.preorder_closes_at <= now) return false;
+    return true;
+  });
+  const totalAvailable = valid.reduce((sum, b) => sum + Math.floor(b.available_quantity), 0);
+  const expiries = valid
+    .map((b) => b.expires_at)
+    .filter((d): d is string => Boolean(d))
+    .sort();
+  return {
+    totalAvailable,
+    activeBatchCount: valid.length,
+    nearestExpiry: expiries[0] ?? null,
+    batches: valid,
+  };
+}

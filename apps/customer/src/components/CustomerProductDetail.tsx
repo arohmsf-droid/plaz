@@ -6,9 +6,12 @@ import { ShoppingCart } from 'lucide-react';
 import {
   addToCustomerCart,
   createBrowserSupabaseClient,
+  fetchAvailableProductBatches,
   fetchPublicProductBadges,
   fetchPublicProductById,
   isSupabaseConfigured,
+  summarizeBatchAvailability,
+  type BatchAvailabilitySummary,
   type PublicProductBadge,
   type PublicProductRow,
 } from '@plaz/api';
@@ -23,6 +26,7 @@ export function CustomerProductDetail({ productId }: { productId: string }) {
   const [product, setProduct] = useState<PublicProductRow | null>(null);
   const [sellerActive, setSellerActive] = useState<boolean | null>(null);
   const [serverStockExhausted, setServerStockExhausted] = useState(false);
+  const [batchSummary, setBatchSummary] = useState<BatchAvailabilitySummary | null>(null);
   const [badges, setBadges] = useState<PublicProductBadge[]>([]);
   const [quantity, setQuantity] = useState(1);
   const [adding, setAdding] = useState(false);
@@ -38,16 +42,23 @@ export function CustomerProductDetail({ productId }: { productId: string }) {
     }
     const prod = pRes.data;
     let isSellerActive: boolean | null = null;
+    let nextBatchSummary: BatchAvailabilitySummary | null = null;
     if (prod?.seller_id) {
-      const { data: sellerRow } = await supabase
-        .from('sellers')
-        .select('id, status')
-        .eq('id', prod.seller_id)
-        .maybeSingle();
+      const [{ data: sellerRow }, batchRes] = await Promise.all([
+        supabase
+          .from('sellers')
+          .select('id, status')
+          .eq('id', prod.seller_id)
+          .maybeSingle(),
+        fetchAvailableProductBatches(supabase, prod.id),
+      ]);
       // Under sellers_anon_public_safe RLS, only active sellers are returned.
       isSellerActive = Boolean(sellerRow && sellerRow.status === 'active');
+      if (batchRes.data) {
+        nextBatchSummary = summarizeBatchAvailability(batchRes.data);
+      }
     }
-    return { prod, isSellerActive };
+    return { prod, isSellerActive, nextBatchSummary };
   }
 
   useEffect(() => {
@@ -70,6 +81,7 @@ export function CustomerProductDetail({ productId }: { productId: string }) {
       else {
         setProduct(pState.prod);
         setSellerActive(pState.isSellerActive);
+        setBatchSummary(pState.nextBatchSummary ?? null);
       }
       if (bRes.data) setBadges(bRes.data);
       setLoading(false);
@@ -89,12 +101,17 @@ export function CustomerProductDetail({ productId }: { productId: string }) {
     );
   }
 
+  const batchStockQty =
+    batchSummary && batchSummary.activeBatchCount > 0
+      ? batchSummary.totalAvailable
+      : undefined;
+
   const availability = evaluateProductAvailability({
     isActive: product.is_active,
     approvalStatus: product.approval_status,
     lifecycleStatus: (product as { lifecycle_status?: string | null }).lifecycle_status ?? null,
     sellerActive,
-    availableQuantity: serverStockExhausted ? 0 : undefined,
+    availableQuantity: serverStockExhausted ? 0 : batchStockQty,
   });
 
   const maxQty = availability.maxQuantity > 0 ? availability.maxQuantity : 1;
@@ -142,6 +159,30 @@ export function CustomerProductDetail({ productId }: { productId: string }) {
           </span>
         ))}
       </div>
+      {batchSummary && batchSummary.activeBatchCount > 0 && (
+        <div className="rounded-lg border border-emerald-400/20 bg-emerald-500/10 p-3 text-xs text-emerald-100">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+            <span>
+              Live sellable batch stock: <strong>{batchSummary.totalAvailable}</strong> unit
+              {batchSummary.totalAvailable === 1 ? '' : 's'} ({batchSummary.activeBatchCount} active
+              non-expired batch{batchSummary.activeBatchCount === 1 ? '' : 'es'})
+            </span>
+            {batchSummary.nearestExpiry && (
+              <span className="text-[11px] text-emerald-200/90">
+                Best before: {batchSummary.nearestExpiry}
+              </span>
+            )}
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] text-emerald-200/80">
+            {batchSummary.batches.slice(0, 4).map((b) => (
+              <span key={b.id} className="rounded bg-black/20 px-2 py-0.5">
+                {b.batch_code}: {b.available_quantity} avail
+                {b.expires_at ? ` (exp ${b.expires_at})` : ''}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       {availability.reason && (
         <div className="rounded border border-amber-400/30 bg-amber-500/10 p-2.5 text-xs text-amber-100">
           {availability.reason}
@@ -184,11 +225,17 @@ export function CustomerProductDetail({ productId }: { productId: string }) {
             }
             setProduct(refreshed.prod);
             setSellerActive(refreshed.isSellerActive);
+            setBatchSummary(refreshed.nextBatchSummary ?? null);
+            const refreshedBatchQty =
+              refreshed.nextBatchSummary && refreshed.nextBatchSummary.activeBatchCount > 0
+                ? refreshed.nextBatchSummary.totalAvailable
+                : undefined;
             const preCheck = evaluateProductAvailability({
               isActive: refreshed.prod.is_active,
               approvalStatus: refreshed.prod.approval_status,
               lifecycleStatus: (refreshed.prod as { lifecycle_status?: string | null }).lifecycle_status ?? null,
               sellerActive: refreshed.isSellerActive,
+              availableQuantity: refreshedBatchQty,
             });
             if (!preCheck.canAddToCart) {
               setAdding(false);
@@ -207,6 +254,12 @@ export function CustomerProductDetail({ productId }: { productId: string }) {
             } else {
               setServerStockExhausted(false);
               setCartMsg(`Added to cart (quantity in cart: ${res.data.quantity}).`);
+              const postRefresh = await loadProductAndSeller();
+              if (!('error' in postRefresh && postRefresh.error)) {
+                setProduct(postRefresh.prod);
+                setSellerActive(postRefresh.isSellerActive);
+                setBatchSummary(postRefresh.nextBatchSummary ?? null);
+              }
             }
           }}
           className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
