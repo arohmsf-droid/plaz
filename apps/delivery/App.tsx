@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  RefreshControl,
   SafeAreaView,
   ScrollView,
   StyleSheet,
@@ -11,90 +11,168 @@ import {
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import * as ImagePicker from 'expo-image-picker';
 import { deliveryTheme } from './src/theme';
 import { deliverySupabase, isDeliverySupabaseConfigured } from './src/lib/supabase';
 import { generateUuidV4, uploadDeliveryEvidence } from './src/lib/media';
-import type { DeliveryTab } from './src/types';
-import * as ImagePicker from 'expo-image-picker';
-
-interface AssignmentRow {
-  id: string;
-  shipment_id: string;
-  assignment_type: string;
-  status: string;
-  partner_payout_inr: number;
-  delivery_otp_verified: boolean;
-}
-
-interface PartnerProfile {
-  id: string;
-  partner_code: string;
-  vehicle_type: string;
-  has_cold_box: boolean;
-  status: string;
-  is_available: boolean;
-}
+import {
+  fetchPartnerDashboardData,
+  markNotificationRead,
+  partnerSetAvailabilityRpc,
+  submitDeliveryPodRpc,
+  transitionAssignmentStatusRpc,
+  transitionShipmentStatusRpc,
+} from './src/lib/api';
+import {
+  canSafelyRetryOfflineAction,
+  canSubmitDropAndGoPod,
+  formatInr,
+  formatShortDate,
+  getNextAssignmentStatuses,
+  getNextShipmentStatuses,
+  getPartnerLockoutMessage,
+  humanizeStatus,
+  isPartnerActive,
+  isValidTrackingNumber,
+  normalizeTrackingNumber,
+  validateExceptionReport,
+  validateGpsCoordinates,
+} from './src/lib/operations';
+import {
+  DeliveryTaskCard,
+  EmptyState,
+  ExceptionForm,
+  LoadingState,
+  LocationPermissionCard,
+  OfflineStatusIndicator,
+  PartnerLockoutBanner,
+  ShipmentCard,
+} from './src/components/MobileParts';
+import type {
+  AssignmentRow,
+  DeliveryAuthorisationRow,
+  DeliveryExceptionCategory,
+  DeliveryTab,
+  HubOption,
+  NotificationRow,
+  OfflineActionItem,
+  PartnerProfile,
+  ShipmentRow,
+  ShipmentStatus,
+} from './src/types';
 
 const TABS: Array<{ key: DeliveryTab; label: string }> = [
   { key: 'home', label: 'Home' },
   { key: 'pickups', label: 'Pickups' },
-  { key: 'hubs', label: 'Hub Intake' },
-  { key: 'deliveries', label: 'POD' },
-  { key: 'earnings', label: 'Earnings' },
+  { key: 'hubs', label: 'Hubs' },
+  { key: 'pod', label: 'POD' },
+  { key: 'history', label: 'History' },
   { key: 'profile', label: 'Profile' },
 ];
 
 export default function App() {
   const [tab, setTab] = useState<DeliveryTab>('home');
-  const [isAvailable, setIsAvailable] = useState(false);
-  const [otpInput, setOtpInput] = useState('');
-  const [podMessage, setPodMessage] = useState<string | null>(null);
-  const [orderIdInput, setOrderIdInput] = useState('');
-
+  const [userId, setUserId] = useState<string | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
-  const [userId, setUserId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [dataError, setDataError] = useState<string | null>(null);
-  const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
-  const [profile, setProfile] = useState<PartnerProfile | null>(null);
 
-  const loadLivePartnerData = useCallback(async () => {
-    if (!deliverySupabase) return;
-    setLoading(true);
+  const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+
+  const [profile, setProfile] = useState<PartnerProfile | null>(null);
+  const [isAvailable, setIsAvailable] = useState(false);
+  const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
+  const [shipments, setShipments] = useState<ShipmentRow[]>([]);
+  const [hubs, setHubs] = useState<HubOption[]>([]);
+  const [authorisations, setAuthorisations] = useState<DeliveryAuthorisationRow[]>([]);
+  const [notifications, setNotifications] = useState<NotificationRow[]>([]);
+  const [offlineQueue, setOfflineQueue] = useState<OfflineActionItem[]>([]);
+
+  // Hub scan state
+  const [scanInput, setScanInput] = useState('');
+  const [selectedHubId, setSelectedHubId] = useState<string>('');
+  const [hubNote, setHubNote] = useState('');
+
+  // Exception form state
+  const [exceptionTargetShipmentId, setExceptionTargetShipmentId] = useState<string | null>(null);
+  const [exceptionCategory, setExceptionCategory] = useState<DeliveryExceptionCategory | null>(null);
+  const [exceptionNote, setExceptionNote] = useState('');
+
+  // Drop-and-Go POD state
+  const [podShipmentId, setPodShipmentId] = useState<string>('');
+  const [podEvidenceId, setPodEvidenceId] = useState<string>('');
+  const [podScanStatus, setPodScanStatus] = useState<'pending' | 'clean' | 'infected' | 'failed' | null>(null);
+  const [podLatInput, setPodLatInput] = useState('');
+  const [podLngInput, setPodLngInput] = useState('');
+  const [podNote, setPodNote] = useState('');
+  const [podMessage, setPodMessage] = useState<string | null>(null);
+
+  // Duplicate-action guard
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const activePartner = isPartnerActive(profile?.status);
+  const lockoutMessage = profile ? getPartnerLockoutMessage(profile.status) : null;
+
+  const shipmentById = useMemo(() => {
+    const map = new Map<string, ShipmentRow>();
+    for (const s of shipments) map.set(s.id, s);
+    return map;
+  }, [shipments]);
+
+  const authByOrderId = useMemo(() => {
+    const map = new Map<string, DeliveryAuthorisationRow>();
+    for (const a of authorisations) map.set(a.order_id, a);
+    return map;
+  }, [authorisations]);
+
+  const loadDashboard = useCallback(async (uid: string, isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
     setDataError(null);
-    const [aRes, pRes] = await Promise.all([
-      deliverySupabase
-        .from('delivery_assignments')
-        .select('id,shipment_id,assignment_type,status,partner_payout_inr,delivery_otp_verified')
-        .order('created_at', { ascending: false })
-        .limit(50),
-      deliverySupabase
-        .from('delivery_partners')
-        .select('id,partner_code,vehicle_type,has_cold_box,status,is_available')
-        .maybeSingle(),
-    ]);
-    if (aRes.error) setDataError(aRes.error.message);
-    else setAssignments((aRes.data ?? []) as AssignmentRow[]);
-    if (pRes.error) setDataError((prev) => prev ?? pRes.error.message);
-    else if (pRes.data) {
-      const p = pRes.data as PartnerProfile;
-      setProfile(p);
-      setIsAvailable(Boolean(p.is_available));
+    const res = await fetchPartnerDashboardData(uid);
+    if (res.error || !res.data) {
+      setDataError(res.error ?? 'Failed to load partner workspace.');
+    } else {
+      setProfile(res.data.profile);
+      setIsAvailable(Boolean(res.data.profile?.is_available));
+      setAssignments(res.data.assignments);
+      setShipments(res.data.shipments);
+      setHubs(res.data.hubs);
+      setAuthorisations(res.data.authorisations);
+      setNotifications(res.data.notifications);
+      if (!selectedHubId && res.data.hubs.length > 0) {
+        setSelectedHubId(res.data.hubs[0].id);
+      }
     }
     setLoading(false);
-  }, []);
+    setRefreshing(false);
+  }, [selectedHubId]);
 
   useEffect(() => {
     if (!deliverySupabase) return;
     void deliverySupabase.auth.getUser().then(({ data }) => {
       if (data.user) {
         setUserId(data.user.id);
-        void loadLivePartnerData();
+        void loadDashboard(data.user.id);
       }
     });
-  }, [loadLivePartnerData]);
+  }, [loadDashboard]);
+
+  async function withActionLock(key: string, fn: () => Promise<void>) {
+    if (inFlightRef.current.has(key)) return;
+    inFlightRef.current.add(key);
+    setBusyKey(key);
+    try {
+      await fn();
+    } finally {
+      inFlightRef.current.delete(key);
+      setBusyKey(null);
+    }
+  }
 
   async function handleSignIn() {
     if (!deliverySupabase) {
@@ -116,9 +194,11 @@ export default function App() {
       .from('user_roles')
       .select('role')
       .eq('user_id', data.user.id);
-    const ok = !roleErr && (roleRows ?? []).some((r) =>
-      ['delivery_partner', 'super_admin', 'admin', 'ops_manager'].includes(String(r.role)),
-    );
+    const ok =
+      !roleErr &&
+      (roleRows ?? []).some((r) =>
+        ['delivery_partner', 'super_admin', 'admin', 'ops_manager'].includes(String(r.role)),
+      );
     if (!ok) {
       await deliverySupabase.auth.signOut();
       setAuthError('Account does not have delivery_partner access.');
@@ -126,7 +206,7 @@ export default function App() {
       return;
     }
     setUserId(data.user.id);
-    await loadLivePartnerData();
+    await loadDashboard(data.user.id);
   }
 
   async function handleSignOut() {
@@ -135,26 +215,145 @@ export default function App() {
     setUserId(null);
     setProfile(null);
     setAssignments([]);
+    setShipments([]);
+    setAuthorisations([]);
+    setNotifications([]);
     setIsAvailable(false);
+    setOfflineQueue([]);
+    setActionMessage(null);
+    setPodMessage(null);
   }
 
   async function handleToggleAvailability(nextValue: boolean) {
-    setIsAvailable(nextValue);
-    if (!deliverySupabase || !profile) return;
-    const { error } = await deliverySupabase
-      .from('delivery_partners')
-      .update({ is_available: nextValue })
-      .eq('id', profile.id);
-    if (error) {
-      setIsAvailable(!nextValue);
-      setDataError(error.message);
+    if (!userId || !profile) return;
+    if (!activePartner) {
+      setDataError(getPartnerLockoutMessage(profile.status));
+      return;
     }
+    await withActionLock('availability', async () => {
+      setIsAvailable(nextValue);
+      const res = await partnerSetAvailabilityRpc(nextValue);
+      if (res.error || !res.data) {
+        setIsAvailable(!nextValue);
+        setDataError(res.error ?? 'Unable to update availability.');
+      } else {
+        setIsAvailable(res.data.is_available);
+        setProfile((prev) => (prev ? { ...prev, is_available: res.data!.is_available } : prev));
+        setActionMessage(
+          res.data.is_available ? 'You are now Online for assignments.' : 'You are now Offline.',
+        );
+      }
+    });
   }
 
-  async function captureAndUploadPod() {
+  async function handleAssignmentTransition(
+    assignment: AssignmentRow,
+    nextStatus: 'accepted' | 'picked_up' | 'in_transit' | 'failed',
+  ) {
+    if (!userId || !activePartner) return;
+    await withActionLock(`assign:${assignment.id}`, async () => {
+      setDataError(null);
+      setActionMessage(null);
+      const res = await transitionAssignmentStatusRpc(assignment.id, nextStatus);
+      if (res.error) {
+        setDataError(res.error);
+        if (/network|fetch/i.test(res.error)) {
+          setOfflineQueue((prev) => [
+            ...prev,
+            {
+              id: `${assignment.id}-${Date.now()}`,
+              kind: 'assignment_status',
+              targetId: assignment.id,
+              expectedFromStatus: assignment.status,
+              nextStatus,
+              queuedAt: new Date().toISOString(),
+            },
+          ]);
+        }
+        return;
+      }
+      setActionMessage(`Assignment updated to ${humanizeStatus(nextStatus)}.`);
+      await loadDashboard(userId, true);
+    });
+  }
+
+  async function handleShipmentTransition(
+    shipment: ShipmentRow,
+    nextStatus: Exclude<ShipmentStatus, 'delivered'>,
+    note?: string,
+    hubId?: string,
+  ) {
+    if (!userId || !activePartner) return;
+    await withActionLock(`ship:${shipment.id}`, async () => {
+      setDataError(null);
+      setActionMessage(null);
+      const res = await transitionShipmentStatusRpc({
+        shipmentId: shipment.id,
+        nextStatus,
+        note,
+        hubId,
+      });
+      if (res.error) {
+        setDataError(res.error);
+        return;
+      }
+      setActionMessage(`${shipment.tracking_number} moved to ${humanizeStatus(nextStatus)}.`);
+      setHubNote('');
+      await loadDashboard(userId, true);
+    });
+  }
+
+  async function handleSubmitException(shipment: ShipmentRow) {
+    if (!userId || !activePartner) return;
+    const validation = validateExceptionReport({
+      category: exceptionCategory,
+      note: exceptionNote,
+    });
+    if (!validation.valid || !validation.formattedNote) {
+      setDataError(validation.error ?? 'Invalid exception report.');
+      return;
+    }
+    await handleShipmentTransition(shipment, 'exception', validation.formattedNote);
+    setExceptionTargetShipmentId(null);
+    setExceptionCategory(null);
+    setExceptionNote('');
+  }
+
+  async function handleSafeRetryOfflineQueue() {
+    if (!userId || offlineQueue.length === 0) return;
+    await loadDashboard(userId, true);
+    const remaining: OfflineActionItem[] = [];
+    for (const item of offlineQueue) {
+      const current =
+        item.kind === 'assignment_status'
+          ? assignments.find((a) => a.id === item.targetId)?.status
+          : shipments.find((s) => s.id === item.targetId)?.status;
+      const check = canSafelyRetryOfflineAction(item, current);
+      if (!check.allowed) {
+        setActionMessage(check.reason ?? 'Skipped stale queued action.');
+        continue;
+      }
+      if (item.kind === 'assignment_status') {
+        const res = await transitionAssignmentStatusRpc(
+          item.targetId,
+          item.nextStatus as 'accepted' | 'picked_up' | 'in_transit' | 'failed',
+          item.note,
+        );
+        if (res.error) remaining.push(item);
+      }
+    }
+    setOfflineQueue(remaining);
+    await loadDashboard(userId, true);
+  }
+
+  async function captureAndUploadPod(shipment: ShipmentRow) {
+    if (!userId || !activePartner) {
+      setPodMessage('Only active, approved partners may upload delivery evidence.');
+      return;
+    }
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
-      setPodMessage('Camera permission is required to capture Proof of Delivery.');
+      setPodMessage('Camera permission is required to capture Drop-and-Go Proof of Delivery.');
       return;
     }
     const result = await ImagePicker.launchCameraAsync({
@@ -165,8 +364,8 @@ export default function App() {
     const asset = result.assets[0];
     const mime = asset.mimeType || 'image/jpeg';
     const size = asset.fileSize || 0;
-    if (!orderIdInput.trim()) {
-      setPodMessage('Photo captured! Enter assigned Order UUID to upload to order-evidence.');
+    if (size <= 0) {
+      setPodMessage('Unable to verify photo byte size. Retake the photo.');
       return;
     }
     let evidenceId: string;
@@ -176,33 +375,86 @@ export default function App() {
       setPodMessage((err as Error).message);
       return;
     }
-    const up = await uploadDeliveryEvidence({
-      orderId: orderIdInput.trim(),
-      stage: 'delivery_pod',
-      evidenceId,
-      uri: asset.uri,
-      mimeType: mime,
-      sizeBytes: size || 1,
+    await withActionLock('pod-upload', async () => {
+      setPodMessage('Uploading and scanning delivery photograph...');
+      const linkedAssignment = assignments.find((a) => a.shipment_id === shipment.id);
+      const up = await uploadDeliveryEvidence({
+        orderId: shipment.order_id,
+        shipmentId: shipment.id,
+        assignmentId: linkedAssignment?.id,
+        uploadedBy: userId,
+        stage: 'delivery_pod',
+        evidenceId,
+        uri: asset.uri,
+        mimeType: mime,
+        sizeBytes: size,
+        notes: podNote.trim() || undefined,
+      });
+      setPodMessage(up.message);
+      if (up.evidenceId) setPodEvidenceId(up.evidenceId);
+      setPodScanStatus(up.scanStatus ?? 'failed');
     });
-    setPodMessage(up.message);
   }
 
-  function confirmPod() {
-    if (!/^\d{4,6}$/.test(otpInput.trim())) {
-      setPodMessage('Enter the 4–6 digit customer delivery OTP first.');
+  async function handleSubmitPod(shipment: ShipmentRow) {
+    if (!userId) return;
+    const auth = authByOrderId.get(shipment.order_id);
+    const gpsValidation = validateGpsCoordinates(podLatInput, podLngInput);
+    const readiness = canSubmitDropAndGoPod({
+      partnerStatus: profile?.status,
+      shipmentStatus: shipment.status,
+      hasAuthorisation: auth?.status === 'authorised',
+      evidenceId: podEvidenceId,
+      scanStatus: podScanStatus,
+      gpsValidation,
+      isSubmitting: busyKey === 'pod-submit',
+    });
+    if (!readiness.ready || !gpsValidation.coords) {
+      setPodMessage(readiness.reason ?? 'POD requirements not satisfied.');
       return;
     }
-    setPodMessage(
-      isDeliverySupabaseConfigured && userId
-        ? 'OTP format validated — server verifies OTP before marking assignment completed.'
-        : 'OTP validated locally. Sign in with delivery_partner account to submit POD.',
-    );
+    await withActionLock('pod-submit', async () => {
+      const res = await submitDeliveryPodRpc({
+        shipmentId: shipment.id,
+        evidenceId: podEvidenceId,
+        gpsLatitude: gpsValidation.coords!.latitude,
+        gpsLongitude: gpsValidation.coords!.longitude,
+        deliveryNote: podNote,
+      });
+      if (res.error || !res.data) {
+        setPodMessage(res.error ?? 'POD submission failed.');
+        return;
+      }
+      setPodMessage(`Drop-and-Go POD confirmed (record ${res.data.pod_record_id.slice(0, 8)}).`);
+      setPodEvidenceId('');
+      setPodScanStatus(null);
+      setPodNote('');
+      await loadDashboard(userId, true);
+    });
   }
 
-  const pickups = assignments.filter((a) => a.assignment_type === 'pickup');
+  const normalizedScan = normalizeTrackingNumber(scanInput);
+  const scannedShipment = normalizedScan
+    ? shipments.find((s) => normalizeTrackingNumber(s.tracking_number) === normalizedScan)
+    : undefined;
+  const activePodShipment =
+    shipments.find((s) => s.id === podShipmentId) ??
+    shipments.find((s) => s.status === 'out_for_delivery');
+  const activePodAuth = activePodShipment ? authByOrderId.get(activePodShipment.order_id) : undefined;
+  const gpsLiveValidation =
+    podLatInput || podLngInput ? validateGpsCoordinates(podLatInput, podLngInput) : { valid: false };
+
+  const activeAssignments = assignments.filter(
+    (a) => !['completed', 'failed', 'cancelled'].includes(a.status),
+  );
+  const pickups = activeAssignments.filter((a) => a.assignment_type === 'pickup');
+  const historyAssignments = assignments.filter((a) =>
+    ['completed', 'failed', 'cancelled'].includes(a.status),
+  );
   const completedPayout = assignments
     .filter((a) => a.status === 'completed')
     .reduce((sum, a) => sum + Number(a.partner_payout_inr ?? 0), 0);
+  const unreadNotifications = notifications.filter((n) => !n.read_at).length;
 
   return (
     <SafeAreaView style={styles.root}>
@@ -214,25 +466,48 @@ export default function App() {
           </View>
           <View>
             <Text style={styles.title}>PLAZ Delivery</Text>
-            <Text style={styles.subtitle}>Partner Operations App</Text>
+            <Text style={styles.subtitle}>
+              {profile ? `${profile.partner_code} · ${humanizeStatus(profile.status)}` : 'Partner Mobile'}
+            </Text>
           </View>
         </View>
         <View style={styles.availabilityRow}>
           <Text style={styles.availLabel}>{isAvailable ? 'Online' : 'Offline'}</Text>
-          <Switch value={isAvailable} onValueChange={(v: boolean) => void handleToggleAvailability(v)} />
+          <Switch
+            value={isAvailable}
+            disabled={!activePartner || busyKey === 'availability'}
+            onValueChange={(v: boolean) => void handleToggleAvailability(v)}
+          />
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => {
+              if (userId) void loadDashboard(userId, true);
+            }}
+            tintColor={deliveryTheme.primary}
+          />
+        }
+      >
         {!isDeliverySupabaseConfigured && (
           <View style={styles.warningCard}>
             <Text style={styles.warningTitle}>Supabase Cloud Not Linked</Text>
             <Text style={styles.bodyText}>
-              Set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY to load live
-              assignments from public.delivery_assignments.
+              Set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY to connect to PLAZ.
             </Text>
           </View>
         )}
+
+        {lockoutMessage && <PartnerLockoutBanner message={lockoutMessage} />}
+        <OfflineStatusIndicator
+          queuedCount={offlineQueue.length}
+          lastError={dataError}
+          onRetry={() => void handleSafeRetryOfflineQueue()}
+        />
 
         {isDeliverySupabaseConfigured && !userId && (
           <View style={styles.card}>
@@ -261,88 +536,290 @@ export default function App() {
           </View>
         )}
 
-        {loading && <ActivityIndicator color={deliveryTheme.primary} />}
+        {loading && <LoadingState label="Syncing assigned shipments..." />}
         {dataError && <Text style={styles.errorText}>{dataError}</Text>}
+        {actionMessage && <Text style={styles.infoText}>{actionMessage}</Text>}
 
-        {tab === 'home' && (
+        {tab === 'home' && userId && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Today&apos;s Operations</Text>
+            <View style={styles.kpiRow}>
+              <View style={styles.kpiBox}>
+                <Text style={styles.kpiValue}>{activeAssignments.length}</Text>
+                <Text style={styles.kpiLabel}>Active</Text>
+              </View>
+              <View style={styles.kpiBox}>
+                <Text style={styles.kpiValue}>{pickups.length}</Text>
+                <Text style={styles.kpiLabel}>Pickups</Text>
+              </View>
+              <View style={styles.kpiBox}>
+                <Text style={styles.kpiValue}>{unreadNotifications}</Text>
+                <Text style={styles.kpiLabel}>Alerts</Text>
+              </View>
+            </View>
             <Text style={styles.bodyText}>
-              Assignments loaded: {assignments.length} (Pickups: {pickups.length}){'\n'}
-              1. Accept seller pickup or hub-to-hub transfer assignments.{'\n'}
-              2. Confirm pickup &amp; cold-box integrity.{'\n'}
-              3. Confirm collection hub receiving.{'\n'}
-              4. Complete last-mile delivery with photo &amp; OTP Proof of Delivery.
+              Completed payouts (recorded): {formatInr(completedPayout)}
             </Text>
-          </View>
-        )}
-
-        {tab === 'pickups' && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Pickup Assignments</Text>
-            {pickups.length === 0 ? (
-              <Text style={styles.bodyText}>No pickup assignments found for this account.</Text>
-            ) : (
-              pickups.map((p) => (
-                <Text key={p.id} style={styles.bodyText}>
-                  Shipment {p.shipment_id.slice(0, 8)} · {p.status} · ₹{Number(p.partner_payout_inr).toFixed(2)}
-                </Text>
-              ))
+            {notifications.length > 0 && (
+              <View style={styles.sectionGap}>
+                <Text style={styles.subHeading}>Recent Notifications</Text>
+                {notifications.slice(0, 5).map((n) => (
+                  <TouchableOpacity
+                    key={n.id}
+                    style={[styles.notifCard, !n.read_at && styles.notifUnread]}
+                    onPress={() => {
+                      if (!n.read_at) {
+                        void markNotificationRead(n.id).then(() => {
+                          if (userId) void loadDashboard(userId, true);
+                        });
+                      }
+                    }}
+                  >
+                    <Text style={styles.notifTitle}>{n.title}</Text>
+                    <Text style={styles.bodyText}>{n.body}</Text>
+                    <Text style={styles.metaText}>{formatShortDate(n.created_at)}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
             )}
           </View>
         )}
 
-        {tab === 'hubs' && (
+        {tab === 'pickups' && userId && (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Collection Hub Receiving</Text>
-            <Text style={styles.bodyText}>
-              Scan shipment tracking numbers at origin/destination hubs to update{' '}
-              public.hub_inventory and public.logistics_shipments.
-            </Text>
+            <Text style={styles.cardTitle}>Assigned Tasks &amp; Pickups</Text>
+            {activeAssignments.length === 0 ? (
+              <EmptyState
+                title="No active assignments"
+                subtitle="Pull down to refresh once operations assigns a shipment."
+              />
+            ) : (
+              activeAssignments.map((a) => {
+                const ship = shipmentById.get(a.shipment_id);
+                const nextOptions = getNextAssignmentStatuses(a.status);
+                const isExceptionOpen = ship && exceptionTargetShipmentId === ship.id;
+                return (
+                  <DeliveryTaskCard key={a.id} assignment={a} shipment={ship}>
+                    {activePartner && (
+                      <View style={styles.actionWrap}>
+                        {nextOptions.map((st) => (
+                          <TouchableOpacity
+                            key={st}
+                            style={st === 'failed' ? styles.dangerBtnSmall : styles.smallActionBtn}
+                            disabled={busyKey === `assign:${a.id}`}
+                            onPress={() => void handleAssignmentTransition(a, st)}
+                          >
+                            <Text style={styles.smallActionText}>{humanizeStatus(st)}</Text>
+                          </TouchableOpacity>
+                        ))}
+                        {ship && !['delivered', 'returned'].includes(ship.status) && (
+                          <TouchableOpacity
+                            style={styles.outlineBtnSmall}
+                            onPress={() => setExceptionTargetShipmentId(ship.id)}
+                          >
+                            <Text style={styles.outlineBtnText}>Report Exception</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    )}
+                    {isExceptionOpen && ship && (
+                      <ExceptionForm
+                        category={exceptionCategory}
+                        note={exceptionNote}
+                        submitting={busyKey === `ship:${ship.id}`}
+                        onCategoryChange={setExceptionCategory}
+                        onNoteChange={setExceptionNote}
+                        onSubmit={() => void handleSubmitException(ship)}
+                        onCancel={() => {
+                          setExceptionTargetShipmentId(null);
+                          setExceptionCategory(null);
+                          setExceptionNote('');
+                        }}
+                      />
+                    )}
+                  </DeliveryTaskCard>
+                );
+              })
+            )}
           </View>
         )}
 
-        {tab === 'deliveries' && (
+        {tab === 'hubs' && userId && (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Proof of Delivery (OTP + Photo)</Text>
+            <Text style={styles.cardTitle}>Hub Transfer &amp; Scan Intake</Text>
+            <Text style={styles.bodyText}>
+              Enter or scan a tracking number (camera QR/barcode module requires native dev build,
+              INFRA-04). Only server-assigned shipments can be transitioned.
+            </Text>
             <TextInput
               style={styles.input}
-              placeholder="Assigned Order UUID"
+              autoCapitalize="characters"
+              placeholder="e.g. TRK-20261224-ABCD"
               placeholderTextColor={deliveryTheme.muted}
-              value={orderIdInput}
-              onChangeText={setOrderIdInput}
+              value={scanInput}
+              onChangeText={setScanInput}
             />
+            {scanInput.trim().length > 0 && !isValidTrackingNumber(scanInput) && (
+              <Text style={styles.errorText}>Tracking number format must match TRK-XXXX.</Text>
+            )}
+            {normalizedScan && isValidTrackingNumber(scanInput) && !scannedShipment && (
+              <Text style={styles.errorText}>
+                Shipment not found in your authorised assignments.
+              </Text>
+            )}
+            {hubs.length > 0 && (
+              <View style={styles.chipRow}>
+                {hubs.map((h) => (
+                  <TouchableOpacity
+                    key={h.id}
+                    style={[styles.chip, selectedHubId === h.id && styles.chipActive]}
+                    onPress={() => setSelectedHubId(h.id)}
+                  >
+                    <Text style={[styles.chipText, selectedHubId === h.id && styles.chipTextActive]}>
+                      {h.code}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
             <TextInput
               style={styles.input}
-              keyboardType="number-pad"
-              placeholder="Enter customer delivery OTP"
+              placeholder="Optional custody note (min 5 chars for exception/returned)"
               placeholderTextColor={deliveryTheme.muted}
-              value={otpInput}
-              onChangeText={setOtpInput}
+              value={hubNote}
+              onChangeText={setHubNote}
             />
-            <TouchableOpacity style={styles.button} onPress={captureAndUploadPod}>
-              <Text style={styles.buttonText}>Capture &amp; Upload Proof Photo</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.button} onPress={confirmPod}>
-              <Text style={styles.buttonText}>Validate Proof of Delivery</Text>
-            </TouchableOpacity>
+            {scannedShipment && (
+              <ShipmentCard shipment={scannedShipment}>
+                {activePartner && (
+                  <View style={styles.actionWrap}>
+                    {getNextShipmentStatuses(scannedShipment.status).map((ns) => (
+                      <TouchableOpacity
+                        key={ns}
+                        style={ns === 'exception' || ns === 'returned' ? styles.dangerBtnSmall : styles.smallActionBtn}
+                        disabled={busyKey === `ship:${scannedShipment.id}`}
+                        onPress={() =>
+                          void handleShipmentTransition(
+                            scannedShipment,
+                            ns as Exclude<ShipmentStatus, 'delivered'>,
+                            hubNote,
+                            selectedHubId || undefined,
+                          )
+                        }
+                      >
+                        <Text style={styles.smallActionText}>{humanizeStatus(ns)}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+              </ShipmentCard>
+            )}
+          </View>
+        )}
+
+        {tab === 'pod' && userId && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Drop-and-Go Proof of Delivery</Text>
+            <Text style={styles.bodyText}>
+              Morning slot rule: leave parcel at the customer&apos;s authorised drop location, upload
+              a clean-scanned photo, provide verified GPS coordinates, and submit via
+              submit_delivery_pod(). No mandatory doorstep OTP.
+            </Text>
+            {!activePodShipment ? (
+              <EmptyState
+                title="No out_for_delivery shipment"
+                subtitle="Only shipments in out_for_delivery status are eligible for POD submission."
+              />
+            ) : (
+              <>
+                <ShipmentCard shipment={activePodShipment}>
+                  <Text style={styles.metaText}>
+                    Authorisation:{' '}
+                    {activePodAuth?.status === 'authorised'
+                      ? `Authorised — "${activePodAuth.drop_location}"`
+                      : 'MISSING OR REVOKED (POD blocked)'}
+                  </Text>
+                  {activePodAuth?.drop_instructions && (
+                    <Text style={styles.metaText}>Instructions: {activePodAuth.drop_instructions}</Text>
+                  )}
+                </ShipmentCard>
+                <LocationPermissionCard
+                  latitude={podLatInput}
+                  longitude={podLngInput}
+                  warning={gpsLiveValidation.warning}
+                  error={podLatInput || podLngInput ? gpsLiveValidation.error : undefined}
+                  onLatitudeChange={setPodLatInput}
+                  onLongitudeChange={setPodLngInput}
+                />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Optional delivery note"
+                  placeholderTextColor={deliveryTheme.muted}
+                  value={podNote}
+                  onChangeText={setPodNote}
+                />
+                <TouchableOpacity
+                  style={styles.button}
+                  disabled={!activePartner || busyKey === 'pod-upload'}
+                  onPress={() => void captureAndUploadPod(activePodShipment)}
+                >
+                  <Text style={styles.buttonText}>
+                    {busyKey === 'pod-upload' ? 'Uploading...' : 'Capture & Upload Proof Photo'}
+                  </Text>
+                </TouchableOpacity>
+                {podEvidenceId ? (
+                  <Text style={styles.metaText}>
+                    Evidence: {podEvidenceId.slice(0, 8)} · Scan: {podScanStatus ?? 'pending'}
+                  </Text>
+                ) : null}
+                <TouchableOpacity
+                  style={styles.successBtn}
+                  disabled={!activePartner || busyKey === 'pod-submit'}
+                  onPress={() => void handleSubmitPod(activePodShipment)}
+                >
+                  <Text style={styles.buttonText}>
+                    {busyKey === 'pod-submit' ? 'Submitting POD...' : 'Submit Drop-and-Go POD'}
+                  </Text>
+                </TouchableOpacity>
+              </>
+            )}
+            {shipments.filter((s) => s.status === 'out_for_delivery').length > 1 && (
+              <View style={styles.chipRow}>
+                {shipments
+                  .filter((s) => s.status === 'out_for_delivery')
+                  .map((s) => (
+                    <TouchableOpacity
+                      key={s.id}
+                      style={[styles.chip, activePodShipment?.id === s.id && styles.chipActive]}
+                      onPress={() => setPodShipmentId(s.id)}
+                    >
+                      <Text style={styles.chipText}>{s.tracking_number}</Text>
+                    </TouchableOpacity>
+                  ))}
+              </View>
+            )}
             {podMessage && <Text style={styles.infoText}>{podMessage}</Text>}
           </View>
         )}
 
-        {tab === 'earnings' && (
+        {tab === 'history' && userId && (
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Earnings &amp; Delivery History</Text>
+            <Text style={styles.cardTitle}>Delivery History &amp; Recorded Payouts</Text>
             <Text style={styles.bodyText}>
-              Completed payouts: ₹{completedPayout.toFixed(2)}
+              Completed payouts (read-only): {formatInr(completedPayout)}
             </Text>
-            {assignments.length === 0 ? (
-              <Text style={styles.bodyText}>No completed assignments yet.</Text>
+            {historyAssignments.length === 0 ? (
+              <EmptyState
+                title="No completed history yet"
+                subtitle="Delivered, failed, and cancelled assignments will appear here."
+              />
             ) : (
-              assignments.map((a) => (
-                <Text key={a.id} style={styles.bodyText}>
-                  {a.assignment_type} · {a.status} · ₹{Number(a.partner_payout_inr).toFixed(2)}
-                </Text>
+              historyAssignments.map((a) => (
+                <DeliveryTaskCard
+                  key={a.id}
+                  assignment={a}
+                  shipment={shipmentById.get(a.shipment_id)}
+                />
               ))
             )}
           </View>
@@ -353,9 +830,11 @@ export default function App() {
             <Text style={styles.cardTitle}>Partner Profile &amp; Vehicle Compliance</Text>
             {profile ? (
               <Text style={styles.bodyText}>
-                Code: {profile.partner_code}{'\n'}
-                Vehicle: {profile.vehicle_type} · Cold Box: {profile.has_cold_box ? 'Yes' : 'No'}{'\n'}
-                Status: {profile.status}
+                Code: {profile.partner_code}
+                {'\n'}Vehicle: {profile.vehicle_type} · Cold Box: {profile.has_cold_box ? 'Yes' : 'No'}
+                {'\n'}Account Status: {humanizeStatus(profile.status)}
+                {'\n'}Availability: {profile.is_available ? 'Online' : 'Offline'}
+                {profile.review_note ? `\nReview Note: ${profile.review_note}` : ''}
               </Text>
             ) : (
               <Text style={styles.bodyText}>
@@ -431,7 +910,32 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   cardTitle: { color: deliveryTheme.text, fontSize: 15, fontWeight: '700' },
-  bodyText: { color: deliveryTheme.muted, fontSize: 13, lineHeight: 20 },
+  subHeading: { color: deliveryTheme.text, fontSize: 13, fontWeight: '700' },
+  bodyText: { color: deliveryTheme.muted, fontSize: 13, lineHeight: 19 },
+  metaText: { color: deliveryTheme.sky, fontSize: 11 },
+  kpiRow: { flexDirection: 'row', gap: 8 },
+  kpiBox: {
+    flex: 1,
+    backgroundColor: deliveryTheme.bg,
+    borderWidth: 1,
+    borderColor: deliveryTheme.border,
+    borderRadius: 10,
+    padding: 10,
+    alignItems: 'center',
+  },
+  kpiValue: { color: deliveryTheme.text, fontSize: 18, fontWeight: '700' },
+  kpiLabel: { color: deliveryTheme.muted, fontSize: 11 },
+  sectionGap: { gap: 8 },
+  notifCard: {
+    backgroundColor: deliveryTheme.bg,
+    borderWidth: 1,
+    borderColor: deliveryTheme.border,
+    borderRadius: 10,
+    padding: 10,
+    gap: 3,
+  },
+  notifUnread: { borderColor: deliveryTheme.primary },
+  notifTitle: { color: deliveryTheme.text, fontSize: 12, fontWeight: '700' },
   input: {
     borderWidth: 1,
     borderColor: deliveryTheme.border,
@@ -447,7 +951,50 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     alignItems: 'center',
   },
+  successBtn: {
+    backgroundColor: '#059669',
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
   buttonText: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  actionWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
+  smallActionBtn: {
+    backgroundColor: deliveryTheme.primary,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  smallActionText: { color: '#fff', fontSize: 11, fontWeight: '700' },
+  dangerBtnSmall: {
+    backgroundColor: '#BE123C',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  outlineBtnSmall: {
+    borderWidth: 1,
+    borderColor: deliveryTheme.border,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  outlineBtnText: { color: deliveryTheme.text, fontSize: 11, fontWeight: '600' },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chip: {
+    borderWidth: 1,
+    borderColor: deliveryTheme.border,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    backgroundColor: deliveryTheme.bg,
+  },
+  chipActive: {
+    borderColor: deliveryTheme.primary,
+    backgroundColor: 'rgba(37,99,235,0.28)',
+  },
+  chipText: { color: deliveryTheme.muted, fontSize: 11, fontWeight: '600' },
+  chipTextActive: { color: '#fff' },
   infoText: { color: deliveryTheme.sky, fontSize: 12 },
   errorText: { color: '#FDA4AF', fontSize: 12 },
   tabBar: {

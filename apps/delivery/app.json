@@ -10,10 +10,15 @@
     },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.plaz.delivery"
+      "bundleIdentifier": "com.plaz.delivery",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Capture Proof of Delivery photos and scan shipment labels.",
+        "NSLocationWhenInUseUsageDescription": "Record verified GPS evidence when completing Drop-and-Go deliveries."
+      }
     },
     "android": {
       "package": "com.plaz.delivery",
+      "permissions": ["CAMERA", "ACCESS_FINE_LOCATION"],
       "adaptiveIcon": {
         "backgroundColor": "#0B1F3A"
       }
