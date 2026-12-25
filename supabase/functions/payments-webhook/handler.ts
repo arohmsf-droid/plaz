@@ -139,10 +139,10 @@ export async function handlePaymentsWebhook(
   async function markInboxStatus(
     status: 'processed' | 'ignored' | 'failed',
     errorMessage?: string,
-  ): Promise<void> {
-    if (typeof inbox.from !== 'function') return;
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (typeof inbox.from !== 'function') return { ok: true };
     const tbl = inbox.from('payment_webhook_events');
-    if (!tbl || typeof tbl.update !== 'function') return;
+    if (!tbl || typeof tbl.update !== 'function') return { ok: true };
     const q = tbl.update({
       processing_status: status,
       error_message: errorMessage ?? null,
@@ -154,15 +154,24 @@ export async function handlePaymentsWebhook(
         .eq('gateway_name', gatewayName)
         .eq('gateway_account_id', gatewayAccountId);
     }
+    let res: { error?: { message: string } | null } | undefined;
     if (status === 'failed' && r && typeof (r as { in?: unknown }).in === 'function') {
-      await (r as { in: (c: string, v: unknown[]) => Promise<unknown> }).in('processing_status', [
+      res = (await (r as { in: (c: string, v: unknown[]) => Promise<unknown> }).in('processing_status', [
         'received',
         'processing',
         'failed',
-      ]);
+      ])) as { error?: { message: string } | null } | undefined;
     } else if (r && typeof (r as Promise<unknown>).then === 'function') {
-      await (r as unknown as Promise<unknown>);
+      res = (await (r as unknown as Promise<unknown>)) as
+        | { error?: { message: string } | null }
+        | undefined;
+    } else {
+      return { ok: false, error: 'Webhook inbox update returned unexpected result' };
     }
+    if (res?.error) {
+      return { ok: false, error: res.error.message };
+    }
+    return { ok: true };
   }
 
   // Handle payment.failed safely: update ONLY active ('initiated'/'authorized') attempts,
@@ -178,15 +187,31 @@ export async function handlePaymentsWebhook(
             gateway_payment_id: normalized.gatewayPaymentId,
           })
           .eq('gateway_name', gatewayName);
+        let updRes: { error?: { message: string } | null } | undefined;
+        let ranUpdate = false;
         if (q.eq) {
           const q2 = q.eq('gateway_order_id', normalized.gatewayOrderId);
           if (q2.in) {
-            await q2.in('status', ['initiated', 'authorized']);
+            ranUpdate = true;
+            updRes = (await q2.in('status', ['initiated', 'authorized'])) as
+              | { error?: { message: string } | null }
+              | undefined;
           }
+        }
+        if (!ranUpdate || !updRes) {
+          await markInboxStatus('failed', 'Payment failure update did not execute safely');
+          return json({ error: 'Payment failure update returned unexpected result' }, 500);
+        }
+        if (updRes.error) {
+          await markInboxStatus('failed', updRes.error.message);
+          return json({ error: `Failed to record payment failure: ${updRes.error.message}` }, 500);
         }
       }
     }
-    await markInboxStatus('processed');
+    const inboxRes = await markInboxStatus('processed');
+    if (!inboxRes.ok) {
+      return json({ error: `Failed to finalize webhook inbox: ${inboxRes.error ?? 'unknown'}` }, 500);
+    }
     return json(
       {
         acknowledged: true,
@@ -200,7 +225,10 @@ export async function handlePaymentsWebhook(
 
   // Defer refund.* events in F2 (no live refund execution)
   if (normalized.eventType !== 'payment.captured') {
-    await markInboxStatus('ignored');
+    const inboxRes = await markInboxStatus('ignored');
+    if (!inboxRes.ok) {
+      return json({ error: `Failed to finalize webhook inbox: ${inboxRes.error ?? 'unknown'}` }, 500);
+    }
     return json({ ignored: true, event: normalized.eventType ?? null }, 200);
   }
 
@@ -255,7 +283,10 @@ export async function handlePaymentsWebhook(
     return json({ error: 'Payment not captured', reason: res.reason ?? 'unknown' }, 422);
   }
 
-  await markInboxStatus('processed');
+  const capInboxRes = await markInboxStatus('processed');
+  if (!capInboxRes.ok) {
+    return json({ error: `Failed to finalize webhook inbox: ${capInboxRes.error ?? 'unknown'}` }, 500);
+  }
 
   if (res.idempotent) {
     return json(

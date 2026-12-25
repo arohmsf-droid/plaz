@@ -3,6 +3,7 @@ import { computeHmacSha256Hex } from '../_shared/payment-gateway';
 import { RazorpayAdapter } from '../_shared/razorpay-adapter';
 import { handlePaymentsWebhook } from '../payments-webhook/handler';
 import { handleVerifyPaymentCallback } from '../payments-verify-callback/handler';
+import { handleRefundsProcess } from '../refunds-process/handler';
 
 describe('Batch F2 — webhook crash recovery & callback verification', () => {
   it('retries a stuck failed webhook event on 23505 without losing capture', async () => {
@@ -247,5 +248,76 @@ describe('Batch F2 — webhook crash recovery & callback verification', () => {
     );
     expect(r409.status).toBe(409);
     expect(dbMismatch.rpc).not.toHaveBeenCalled();
+  });
+
+  it('marks payment.failed webhook as failed (500) when DB update fails (F13-P2-02)', async () => {
+    const raw = JSON.stringify({
+      event: 'payment.failed',
+      id: 'evt_fail_db_err',
+      payload: { payment: { entity: { id: 'pay_f1', order_id: 'ord_f1', amount: 12000, currency: 'INR', status: 'failed' } } },
+    });
+    const sig = await computeHmacSha256Hex(raw, 'whsec');
+    const inboxUpdate = vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ error: null }) }));
+    const from = vi.fn((table: string) => {
+      if (table === 'payments') {
+        return {
+          update: vi.fn(() => ({
+            eq: vi.fn(() => ({
+              eq: vi.fn(() => ({
+                in: vi.fn().mockResolvedValue({ error: { message: 'db write failed' } }),
+              })),
+            })),
+          })),
+        };
+      }
+      return {
+        insert: vi.fn().mockResolvedValue({ error: null }),
+        update: inboxUpdate,
+      };
+    });
+
+    const res = await handlePaymentsWebhook(
+      new Request('https://example.test/webhook', {
+        method: 'POST',
+        headers: { 'x-razorpay-signature': sig, 'x-razorpay-event-id': 'evt_fail_db_err' },
+        body: raw,
+      }),
+      {
+        getEnv: (k) => (k === 'PAYMENT_GATEWAY_WEBHOOK_SECRET' ? 'whsec' : undefined),
+        createAdminClient: () => ({ from, rpc: vi.fn() } as never),
+      },
+    );
+    expect(res.status).toBe(500);
+    expect(inboxUpdate).toHaveBeenCalledWith(expect.objectContaining({ processing_status: 'failed' }));
+  });
+
+  it('refunds-process honors RAZORPAY_KEY_SECRET fallback (F13-P1-11)', async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: { ok: true, idempotent: false, refund_id: 'ref-1', status: 'completed' },
+      error: null,
+    });
+    const from = vi.fn(() => ({
+      select: () => ({
+        eq: vi.fn().mockResolvedValue({ data: [{ role: 'finance_manager' }], error: null }),
+      }),
+    }));
+
+    const res = await handleRefundsProcess(
+      new Request('https://example.test/refunds', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer tok', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refundId: 'ref-1', gatewayRefundId: 'rfnd_123', complete: true }),
+      }),
+      {
+        getEnv: (k) => (k === 'RAZORPAY_KEY_SECRET' ? 'rzp_test_secret' : undefined),
+        authenticateUser: async () => ({ id: 'u-fin' }),
+        createAdminClient: () => ({ from, rpc } as never),
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(rpc).toHaveBeenCalledWith(
+      'claim_and_record_refund',
+      expect.objectContaining({ p_complete: true, p_gateway_refund_id: 'rfnd_123' }),
+    );
   });
 });

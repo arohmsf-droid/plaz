@@ -70,7 +70,11 @@ export async function handleRefundsProcess(
   const refundId = body.refundId?.trim();
   if (!refundId) return json({ error: 'refundId required' }, 400);
 
-  const gatewayConfigured = Boolean(deps.getEnv('PAYMENT_GATEWAY_KEY_SECRET'));
+  const gatewaySecret =
+    deps.getEnv('RAZORPAY_KEY_SECRET')?.trim() ||
+    deps.getEnv('PAYMENT_GATEWAY_KEY_SECRET')?.trim() ||
+    '';
+  const gatewayConfigured = Boolean(gatewaySecret);
   const gatewayRefundId = body.gatewayRefundId?.trim() || null;
 
   // Complete only when caller confirms completion with a gatewayRefundId and gateway is configured.

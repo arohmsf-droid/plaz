@@ -102,6 +102,43 @@ export async function handlePaymentsRecoveryWorker(
   let ignored = 0;
   let failed = 0;
   let deadLettered = 0;
+  let staleLeases = 0;
+
+  async function finalizeAttempt(
+    ev: ClaimedEvent,
+    outcome: 'processed' | 'ignored' | 'failed',
+    errorMessage: string | null,
+  ): Promise<void> {
+    const { data: cRes, error: cErr } = await adminClient.rpc('complete_webhook_event_attempt', {
+      p_event_id: ev.event_id,
+      p_lease_token: ev.lease_token,
+      p_outcome: outcome,
+      p_error_message: errorMessage,
+    });
+    if (cErr) {
+      failed++;
+      return;
+    }
+    const payload = (cRes ?? {}) as { ok?: boolean; status?: string; reason?: string };
+    if (payload.ok === false) {
+      if (payload.reason === 'stale_or_invalid_lease') {
+        staleLeases++;
+      } else {
+        failed++;
+      }
+      return;
+    }
+    if (outcome === 'failed') {
+      if (payload.status === 'dead_letter') deadLettered++;
+      else failed++;
+      return;
+    }
+    if (outcome === 'ignored') {
+      ignored++;
+      return;
+    }
+    processed++;
+  }
 
   for (const ev of claimed) {
     try {
@@ -122,7 +159,7 @@ export async function handlePaymentsRecoveryWorker(
           if (typeof client.from === 'function') {
             const tbl = client.from('payments');
             if (tbl && typeof tbl.update === 'function') {
-              await tbl
+              const updRes = await tbl
                 .update({
                   status: 'failed',
                   failed_at: new Date().toISOString(),
@@ -131,27 +168,19 @@ export async function handlePaymentsRecoveryWorker(
                 .eq('gateway_name', ev.gateway_name)
                 .eq('gateway_order_id', entity.order_id)
                 .in('status', ['initiated', 'authorized']);
+              if (updRes?.error) {
+                await finalizeAttempt(ev, 'failed', updRes.error.message);
+                continue;
+              }
             }
           }
         }
-        await adminClient.rpc('complete_webhook_event_attempt', {
-          p_event_id: ev.event_id,
-          p_lease_token: ev.lease_token,
-          p_outcome: 'processed',
-          p_error_message: null,
-        });
-        processed++;
+        await finalizeAttempt(ev, 'processed', null);
         continue;
       }
 
       if (ev.event_type !== 'payment.captured') {
-        await adminClient.rpc('complete_webhook_event_attempt', {
-          p_event_id: ev.event_id,
-          p_lease_token: ev.lease_token,
-          p_outcome: 'ignored',
-          p_error_message: null,
-        });
-        ignored++;
+        await finalizeAttempt(ev, 'ignored', null);
         continue;
       }
 
@@ -163,14 +192,7 @@ export async function handlePaymentsRecoveryWorker(
         !Number.isInteger(entity.amount) ||
         entity.amount <= 0
       ) {
-        const { data: cRes } = await adminClient.rpc('complete_webhook_event_attempt', {
-          p_event_id: ev.event_id,
-          p_lease_token: ev.lease_token,
-          p_outcome: 'failed',
-          p_error_message: 'Missing or invalid sanitized payment payload fields',
-        });
-        if ((cRes as { status?: string } | null)?.status === 'dead_letter') deadLettered++;
-        else failed++;
+        await finalizeAttempt(ev, 'failed', 'Missing or invalid sanitized payment payload fields');
         continue;
       }
 
@@ -188,33 +210,13 @@ export async function handlePaymentsRecoveryWorker(
 
       const cap = (capData ?? {}) as { ok?: boolean; reason?: string };
       if (capErr || cap.ok === false) {
-        const { data: cRes } = await adminClient.rpc('complete_webhook_event_attempt', {
-          p_event_id: ev.event_id,
-          p_lease_token: ev.lease_token,
-          p_outcome: 'failed',
-          p_error_message: capErr?.message ?? cap.reason ?? 'capture_failed',
-        });
-        if ((cRes as { status?: string } | null)?.status === 'dead_letter') deadLettered++;
-        else failed++;
+        await finalizeAttempt(ev, 'failed', capErr?.message ?? cap.reason ?? 'capture_failed');
         continue;
       }
 
-      await adminClient.rpc('complete_webhook_event_attempt', {
-        p_event_id: ev.event_id,
-        p_lease_token: ev.lease_token,
-        p_outcome: 'processed',
-        p_error_message: null,
-      });
-      processed++;
+      await finalizeAttempt(ev, 'processed', null);
     } catch (err) {
-      const { data: cRes } = await adminClient.rpc('complete_webhook_event_attempt', {
-        p_event_id: ev.event_id,
-        p_lease_token: ev.lease_token,
-        p_outcome: 'failed',
-        p_error_message: (err as Error).message,
-      });
-      if ((cRes as { status?: string } | null)?.status === 'dead_letter') deadLettered++;
-      else failed++;
+      await finalizeAttempt(ev, 'failed', (err as Error).message);
     }
   }
 
@@ -227,6 +229,7 @@ export async function handlePaymentsRecoveryWorker(
       ignored,
       failed,
       deadLettered,
+      staleLeases,
     },
     200,
   );

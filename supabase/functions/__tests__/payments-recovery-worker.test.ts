@@ -74,6 +74,7 @@ describe('Batch F4 — payments-recovery-worker', () => {
       ignored: 0,
       failed: 0,
       deadLettered: 1,
+      staleLeases: 0,
     });
     expect(rpc).toHaveBeenCalledWith('complete_webhook_event_attempt', expect.objectContaining({ p_lease_token: 'tok-1', p_outcome: 'processed' }));
     expect(rpc).toHaveBeenCalledWith('complete_webhook_event_attempt', expect.objectContaining({ p_lease_token: 'tok-2', p_outcome: 'failed' }));
@@ -120,5 +121,56 @@ describe('Batch F4 — payments-recovery-worker', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ processed: 1, ignored: 0 });
     expect(inSpy).toHaveBeenCalledWith('status', ['initiated', 'authorized']);
+  });
+
+  it('marks payment.failed event as failed (not processed) when DB update fails (F13-P2-02)', async () => {
+    const rpc = vi.fn((fn: string) => {
+      if (fn === 'expire_stale_payment_attempts') return Promise.resolve({ data: { expired_count: 0 }, error: null });
+      if (fn === 'claim_retryable_webhook_events') {
+        return Promise.resolve({
+          data: [
+            {
+              event_id: 'ev-fail-err',
+              lease_token: 'tok-fail-err',
+              gateway_name: 'razorpay',
+              gateway_event_id: 'evt_fail_err_1',
+              event_type: 'payment.failed',
+              payload_sanitized: {
+                payload: { payment: { entity: { id: 'p-f2', order_id: 'o-f2', amount: 5000, currency: 'INR', status: 'failed' } } },
+              },
+            },
+          ],
+          error: null,
+        });
+      }
+      if (fn === 'complete_webhook_event_attempt') return Promise.resolve({ data: { status: 'failed' }, error: null });
+      return Promise.resolve({ data: null, error: null });
+    });
+    const from = vi.fn(() => ({
+      update: vi.fn(() => ({
+        eq: vi.fn(() => ({
+          eq: vi.fn(() => ({
+            in: vi.fn().mockResolvedValue({ error: { message: 'transient write error' } }),
+          })),
+        })),
+      })),
+    }));
+
+    const res = await handlePaymentsRecoveryWorker(
+      new Request('https://example.test/worker', {
+        method: 'POST',
+        headers: { 'x-cron-secret': 'super-cron' },
+      }),
+      {
+        getEnv: (k) => (k === 'CRON_SECRET' ? 'super-cron' : undefined),
+        createAdminClient: () => ({ from, rpc } as never),
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ processed: 0, failed: 1, deadLettered: 0 });
+    expect(rpc).toHaveBeenCalledWith(
+      'complete_webhook_event_attempt',
+      expect.objectContaining({ p_event_id: 'ev-fail-err', p_outcome: 'failed' }),
+    );
   });
 });
