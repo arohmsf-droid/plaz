@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { OfflineActionItem, OfflineActionStatus } from '../types';
+import { canSafelyRetryOfflineAction, isAuthSessionExpiredError } from './operations';
+import type { OfflineActionItem, OfflineActionStatus, PartnerAccountStatus } from '../types';
 
 export const OFFLINE_QUEUE_STORAGE_KEY = 'plaz.delivery.offline_queue.v1';
 export const CURRENT_QUEUE_SCHEMA_VERSION = 1;
@@ -414,3 +415,208 @@ export const offlineQueueStorage = createOfflineQueueStorage({
   setItem: (key, value) => AsyncStorage.setItem(key, value),
   removeItem: (key) => AsyncStorage.removeItem(key),
 });
+
+export interface ReplayExecutionInput {
+  authHydrated: boolean;
+  queueHydrated: boolean;
+  userId: string | null;
+  partnerId: string | null;
+  isOnline: boolean;
+  storedItems: OfflineActionItem[];
+  nowMs?: number;
+  fetchAuthoritativeState: () => Promise<{
+    error: string | null;
+    partnerId?: string | null;
+    partnerStatus?: PartnerAccountStatus | string | null;
+    assignments: Array<{ id: string; status: string }>;
+    shipments: Array<{ id: string; status: string }>;
+  }>;
+  executeAssignmentTransition: (
+    item: OfflineActionItem,
+  ) => Promise<{ error: string | null }>;
+}
+
+export interface ReplayExecutionResult {
+  skipped: boolean;
+  skipReason?: string;
+  replayedCount: number;
+  droppedAlreadyAppliedCount: number;
+  expiredCount: number;
+  reconciliationCount: number;
+  sessionExpired: boolean;
+  nextStoredItems: OfflineActionItem[];
+  messages: string[];
+}
+
+/**
+ * Single-flight offline queue replay coordinator (F12.6C).
+ * Prevents concurrent overlapping retries, requires hydration + auth + online
+ * state, re-fetches authoritative server state BEFORE every replay, preserves
+ * canSafelyRetryOfflineAction(), and never silently replays stale items.
+ */
+export function createOfflineQueueReplayCoordinator() {
+  let inFlight = false;
+
+  return {
+    isRunning(): boolean {
+      return inFlight;
+    },
+
+    async run(input: ReplayExecutionInput): Promise<ReplayExecutionResult> {
+      const baseSkip = (reason: string): ReplayExecutionResult => ({
+        skipped: true,
+        skipReason: reason,
+        replayedCount: 0,
+        droppedAlreadyAppliedCount: 0,
+        expiredCount: 0,
+        reconciliationCount: 0,
+        sessionExpired: false,
+        nextStoredItems: input.storedItems,
+        messages: [reason],
+      });
+
+      if (inFlight) {
+        return baseSkip('Offline retry already in progress (concurrent replay blocked).');
+      }
+      if (!input.authHydrated || !input.queueHydrated) {
+        return baseSkip('Waiting for session and offline queue hydration before retry.');
+      }
+      if (!input.userId || !input.partnerId) {
+        return baseSkip('Authenticated partner session required before replay.');
+      }
+      if (!input.isOnline) {
+        return baseSkip('Still offline — cannot verify server state before retrying.');
+      }
+
+      inFlight = true;
+      try {
+        const nowMs = input.nowMs ?? Date.now();
+        const fresh = await input.fetchAuthoritativeState();
+        if (fresh.error) {
+          const expired = isAuthSessionExpiredError(fresh.error);
+          return {
+            ...baseSkip(fresh.error),
+            sessionExpired: expired,
+          };
+        }
+        if (fresh.partnerId !== input.partnerId) {
+          return baseSkip('Partner identity mismatch — offline replay blocked.');
+        }
+        if (fresh.partnerStatus !== 'active') {
+          return baseSkip('Partner account is not active — offline replay blocked.');
+        }
+
+        const { owned, quarantined } = partitionQueueForPartner(
+          input.storedItems,
+          input.userId,
+          input.partnerId,
+        );
+
+        const nextOwned: OfflineActionItem[] = [];
+        const messages: string[] = [];
+        let replayedCount = 0;
+        let droppedAlreadyAppliedCount = 0;
+        let expiredCount = 0;
+        let reconciliationCount = 0;
+        let sessionExpired = false;
+
+        for (const item of owned) {
+          if (isOfflineActionExpired(item, nowMs)) {
+            expiredCount += 1;
+            messages.push(`Expired queued action ${item.id} — blocked from replay.`);
+            nextOwned.push({
+              ...item,
+              status: 'expired',
+              lastError: 'Queued action expired before replay.',
+            });
+            continue;
+          }
+
+          const eligibility = isEligibleForRetry(item, nowMs);
+          if (!eligibility.eligible) {
+            nextOwned.push(
+              item.status === 'queued'
+                ? { ...item, lastError: eligibility.reason }
+                : item,
+            );
+            if (eligibility.reason) messages.push(eligibility.reason);
+            continue;
+          }
+
+          const currentStatus =
+            item.kind === 'assignment_status'
+              ? fresh.assignments.find((a) => a.id === item.targetId)?.status
+              : fresh.shipments.find((s) => s.id === item.targetId)?.status;
+
+          const check = canSafelyRetryOfflineAction(item, currentStatus, {
+            authUserId: input.userId,
+            authPartnerId: input.partnerId,
+            partnerStatus: fresh.partnerStatus,
+            nowMs,
+          });
+
+          if (!check.allowed) {
+            if (currentStatus === item.nextStatus) {
+              droppedAlreadyAppliedCount += 1;
+              messages.push(check.reason ?? 'Already applied on server — discarded.');
+              continue;
+            }
+            reconciliationCount += 1;
+            messages.push(check.reason ?? 'Stale queued action requires reconciliation.');
+            nextOwned.push({
+              ...item,
+              status: 'needs_reconciliation',
+              lastError: check.reason,
+            });
+            continue;
+          }
+
+          if (item.kind !== 'assignment_status') {
+            reconciliationCount += 1;
+            nextOwned.push({
+              ...item,
+              status: 'needs_reconciliation',
+              lastError: 'Shipment transitions require live confirmation in Hubs/Pickups.',
+            });
+            continue;
+          }
+
+          const res = await input.executeAssignmentTransition(item);
+          if (res.error) {
+            if (isAuthSessionExpiredError(res.error)) {
+              sessionExpired = true;
+              messages.push('Session expired during retry.');
+              nextOwned.push({ ...item, lastError: 'Session expired before retry.' });
+              continue;
+            }
+            const transient = isTransientRetryableError(res.error);
+            if (!transient) reconciliationCount += 1;
+            nextOwned.push({
+              ...item,
+              attempts: item.attempts + 1,
+              lastAttemptAt: new Date(nowMs).toISOString(),
+              lastError: res.error,
+              status: transient ? 'queued' : 'needs_reconciliation',
+            });
+            messages.push(res.error);
+          } else {
+            replayedCount += 1;
+          }
+        }
+
+        return {
+          skipped: false,
+          replayedCount,
+          droppedAlreadyAppliedCount,
+          expiredCount,
+          reconciliationCount,
+          sessionExpired,
+          nextStoredItems: [...quarantined, ...nextOwned],
+          messages,
+        };
+      } finally {
+        inFlight = false;
+      }
+    },
+  };
+}

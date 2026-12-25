@@ -30,8 +30,7 @@ import {
 } from './src/lib/native';
 import {
   buildOfflineActionItem,
-  isEligibleForRetry,
-  isTransientRetryableError,
+  createOfflineQueueReplayCoordinator,
   offlineQueueStorage,
   partitionQueueForPartner,
 } from './src/lib/offlineQueueStorage';
@@ -138,8 +137,9 @@ export default function App() {
   const [podNote, setPodNote] = useState('');
   const [podMessage, setPodMessage] = useState<string | null>(null);
 
-  // Duplicate-action guard
+  // Duplicate-action guard & single-flight offline replay coordinator
   const inFlightRef = useRef<Set<string>>(new Set());
+  const replayCoordinatorRef = useRef(createOfflineQueueReplayCoordinator());
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const activePartner = isPartnerActive(profile?.status);
@@ -495,82 +495,53 @@ export default function App() {
       return;
     }
     if (!userId || !profile?.id || !activePartner || offlineQueue.length === 0) return;
-    const online = await refreshConnectivity();
-    if (!online) {
-      setDataError('Still offline — cannot verify server state before retrying.');
-      return;
-    }
-    const fresh = await fetchPartnerDashboardData(userId);
-    if (fresh.error || !fresh.data) {
-      if (isAuthSessionExpiredError(fresh.error)) setSessionExpired(true);
-      setDataError(fresh.error ?? 'Could not fetch authoritative server state.');
-      return;
-    }
-    if (!fresh.data.profile || fresh.data.profile.id !== profile.id || !isPartnerActive(fresh.data.profile.status)) {
-      setDataError('Partner status or identity changed — offline replay blocked.');
-      return;
-    }
-    const serverAssignments = fresh.data.assignments;
-    const serverShipments = fresh.data.shipments;
-    const { owned, quarantined } = partitionQueueForPartner(storedQueueAll, userId, profile.id);
-    const nextOwned: OfflineActionItem[] = [];
-    for (const item of owned) {
-      const eligibility = isEligibleForRetry(item);
-      if (!eligibility.eligible) {
-        if (item.status === 'queued') {
-          nextOwned.push({ ...item, lastError: eligibility.reason });
-        } else {
-          nextOwned.push(item);
-        }
-        continue;
-      }
-      const current =
-        item.kind === 'assignment_status'
-          ? serverAssignments.find((a) => a.id === item.targetId)?.status
-          : serverShipments.find((s) => s.id === item.targetId)?.status;
-      const check = canSafelyRetryOfflineAction(item, current, {
-        authUserId: userId,
-        authPartnerId: profile.id,
-        partnerStatus: fresh.data.profile.status,
-      });
-      if (!check.allowed) {
-        setActionMessage(check.reason ?? 'Skipped stale queued action.');
-        if (current === item.nextStatus) {
-          // Already applied on server — safe to drop.
-          continue;
-        }
-        nextOwned.push({
-          ...item,
-          status: 'needs_reconciliation',
-          lastError: check.reason,
-        });
-        continue;
-      }
-      if (item.kind === 'assignment_status') {
-        const res = await transitionAssignmentStatusRpc(
-          item.targetId,
-          item.nextStatus as 'accepted' | 'picked_up' | 'in_transit' | 'failed',
-          item.note,
-        );
-        if (res.error) {
-          if (isAuthSessionExpiredError(res.error)) {
-            setSessionExpired(true);
-            nextOwned.push({ ...item, lastError: 'Session expired before retry.' });
-            continue;
+    await withActionLock('offline-retry', async () => {
+      const online = await refreshConnectivity();
+      const result = await replayCoordinatorRef.current.run({
+        authHydrated,
+        queueHydrated,
+        userId,
+        partnerId: profile.id,
+        isOnline: online,
+        storedItems: storedQueueAll,
+        fetchAuthoritativeState: async () => {
+          const fresh = await fetchPartnerDashboardData(userId);
+          if (fresh.error || !fresh.data) {
+            return {
+              error: fresh.error ?? 'Could not fetch authoritative server state.',
+              assignments: [],
+              shipments: [],
+            };
           }
-          const transient = isTransientRetryableError(res.error);
-          nextOwned.push({
-            ...item,
-            attempts: item.attempts + 1,
-            lastAttemptAt: new Date().toISOString(),
-            lastError: res.error,
-            status: transient ? 'queued' : 'needs_reconciliation',
-          });
-        }
+          return {
+            error: null,
+            partnerId: fresh.data.profile?.id ?? null,
+            partnerStatus: fresh.data.profile?.status ?? null,
+            assignments: fresh.data.assignments,
+            shipments: fresh.data.shipments,
+          };
+        },
+        executeAssignmentTransition: (item) =>
+          transitionAssignmentStatusRpc(
+            item.targetId,
+            item.nextStatus as 'accepted' | 'picked_up' | 'in_transit' | 'failed',
+            item.note,
+          ),
+      });
+
+      if (result.sessionExpired) setSessionExpired(true);
+      if (result.skipped) {
+        setDataError(result.skipReason ?? 'Offline replay skipped.');
+        return;
       }
-    }
-    await persistQueueAll([...quarantined, ...nextOwned]);
-    await loadDashboard(userId, true);
+      if (result.messages.length > 0) {
+        setActionMessage(result.messages[result.messages.length - 1]);
+      } else if (result.replayedCount > 0) {
+        setActionMessage(`Safely replayed ${result.replayedCount} queued assignment update(s).`);
+      }
+      await persistQueueAll(result.nextStoredItems);
+      await loadDashboard(userId, true);
+    });
   }
 
   async function handleCapturePodPhoto() {
