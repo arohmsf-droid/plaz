@@ -62,6 +62,11 @@ describe('F12.7 shared notifications module', () => {
     expect(resolveSafeDeepLink('seller', '/seller/acceptance')).toBe('/seller/acceptance');
     expect(resolveSafeDeepLink('seller', '/admin/finance')).toBeNull();
     expect(resolveSafeDeepLink('customer', '/orders')).toBe('/orders');
+    expect(resolveSafeDeepLink('customer', '/cart')).toBe('/cart');
+    expect(resolveSafeDeepLink('customer', '/products/prod_123-abc')).toBe('/products/prod_123-abc');
+    expect(resolveSafeDeepLink('customer', '/products')).toBeNull();
+    expect(resolveSafeDeepLink('customer', '/orders/12345')).toBeNull();
+    expect(resolveSafeDeepLink('customer', '/cart/extra')).toBeNull();
     expect(resolveSafeDeepLink('customer', 'https://evil.example/phish')).toBeNull();
     expect(resolveSafeDeepLink('customer', 'javascript:alert(1)')).toBeNull();
     expect(resolveSafeDeepLink('customer', '//evil.example/x')).toBeNull();

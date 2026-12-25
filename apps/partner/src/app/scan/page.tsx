@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { QrCode } from 'lucide-react';
+import { QrCode, ShieldAlert } from 'lucide-react';
 import { custodyScanSchema, type CustodyScanInput } from '@plaz/validation';
 import {
   advanceShipmentStatus,
@@ -30,13 +30,21 @@ export default function CustodyScanPage() {
   const [hubId, setHubId] = useState('');
   const [note, setNote] = useState('');
   const [hubs, setHubs] = useState<HubOption[]>([]);
+  const [partnerStatus, setPartnerStatus] = useState<string | null>(null);
+  const [partnerCheckDone, setPartnerCheckDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+      setPartnerCheckDone(true);
+      return;
+    }
     const supabase = createBrowserSupabaseClient();
-    if (!supabase) return;
+    if (!supabase) {
+      setPartnerCheckDone(true);
+      return;
+    }
     void supabase
       .from('collection_hubs')
       .select('id,code,name')
@@ -45,11 +53,32 @@ export default function CustodyScanPage() {
       .then(({ data }) => {
         if (data) setHubs(data as HubOption[]);
       });
+    void (async () => {
+      const { data: userData } = await supabase.auth.getUser();
+      if (userData.user) {
+        const { data: partnerRow } = await supabase
+          .from('delivery_partners')
+          .select('status')
+          .eq('user_id', userData.user.id)
+          .maybeSingle();
+        setPartnerStatus((partnerRow as { status?: string } | null)?.status ?? null);
+      }
+      setPartnerCheckDone(true);
+    })();
   }, []);
+
+  const isPartnerActive = partnerStatus === 'active';
 
   async function onScan(e: FormEvent) {
     e.preventDefault();
     setMsg(null);
+    if (!isPartnerActive) {
+      setMsg({
+        type: 'err',
+        text: `Custody scan is locked. Only approved active delivery partners can scan shipments (status: ${partnerStatus ?? 'unverified'}).`,
+      });
+      return;
+    }
     const parsed = custodyScanSchema.safeParse({ trackingNumber: code.trim(), stage });
     if (!parsed.success) {
       setMsg({ type: 'err', text: parsed.error.issues[0]?.message ?? 'Invalid custody scan.' });
@@ -144,6 +173,15 @@ export default function CustodyScanPage() {
         Every scan is validated server-side against your active partner assignments and the{' '}
         <code className="text-sky-200">advance_shipment_status()</code> custody state machine.
       </p>
+      {partnerCheckDone && !isPartnerActive && (
+        <div className="flex items-start gap-2 rounded border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-100">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <span>
+            Account locked for custody scans (status: <strong>{partnerStatus ?? 'not active'}</strong>
+            ). Only approved active delivery partners may record pickup or hub transfers.
+          </span>
+        </div>
+      )}
       <form onSubmit={onScan} className="space-y-3 text-sm">
         <select
           value={stage}
@@ -184,10 +222,10 @@ export default function CustodyScanPage() {
         />
         <button
           type="submit"
-          disabled={busy}
-          className="w-full rounded-lg bg-amber-600 py-2.5 font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+          disabled={busy || !partnerCheckDone || !isPartnerActive}
+          className="w-full rounded-lg bg-amber-600 py-2.5 font-semibold text-white hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {busy ? 'Recording...' : 'Record Custody Scan'}
+          {busy ? 'Recording...' : !isPartnerActive && partnerCheckDone ? 'Partner Account Not Active' : 'Record Custody Scan'}
         </button>
       </form>
       {msg && (

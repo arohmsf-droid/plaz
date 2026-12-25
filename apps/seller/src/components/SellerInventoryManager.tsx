@@ -62,8 +62,12 @@ export function SellerInventoryManager() {
       fetchSellerInventoryMovements(supabase, undefined, 25),
       fetchSellerProductBatches(supabase),
     ]);
-    if (pRes.error) setError(pRes.error);
-    if (iRes.error) setError(iRes.error);
+    const errors: string[] = [];
+    if (pRes.error) errors.push(`Products: ${pRes.error}`);
+    if (iRes.error) errors.push(`Inventory: ${iRes.error}`);
+    if (mRes.error) errors.push(`Movements: ${mRes.error}`);
+    if (bRes.error) errors.push(`Batches: ${bRes.error}`);
+    if (errors.length > 0) setError(errors.join(' | '));
     const prods = pRes.data ?? [];
     const invs = iRes.data ?? [];
     const map: Record<string, SellerInventoryRow> = {};

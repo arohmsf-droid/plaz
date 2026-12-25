@@ -10,7 +10,11 @@ import {
   type OrderRevisionRow,
 } from '@plaz/api';
 
-export function CustomerOrderRevisions() {
+export interface CustomerOrderRevisionsProps {
+  onChanged?: () => void | Promise<void>;
+}
+
+export function CustomerOrderRevisions({ onChanged }: CustomerOrderRevisionsProps = {}) {
   const [rows, setRows] = useState<OrderRevisionRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -54,6 +58,7 @@ export function CustomerOrderRevisions() {
         : `Order cancelled (${res.data.inventory_released_units ?? 0} reserved units released).`,
     );
     await load();
+    if (onChanged) await onChanged();
   }
 
   if (loading || (!error && rows.length === 0)) return null;

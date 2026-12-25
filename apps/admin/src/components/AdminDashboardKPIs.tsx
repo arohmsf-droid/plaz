@@ -5,10 +5,10 @@ import { ClipboardCheck, Package, Store, Truck } from 'lucide-react';
 import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
 
 interface AdminKpiState {
-  verifiedSellers: number;
-  pendingVerifications: number;
-  approvedProducts: number;
-  activeShipments: number;
+  verifiedSellers: number | null;
+  pendingVerifications: number | null;
+  approvedProducts: number | null;
+  activeShipments: number | null;
 }
 
 export function AdminDashboardKPIs() {
@@ -51,11 +51,18 @@ export function AdminDashboardKPIs() {
           ]);
 
         if (!active) return;
+        const errors: string[] = [];
+        if (activeSellersRes.error) errors.push(`Verified Sellers: ${activeSellersRes.error.message}`);
+        if (pendingSellersRes.error) errors.push(`Pending Verifications: ${pendingSellersRes.error.message}`);
+        if (approvedProductsRes.error) errors.push(`Approved Products: ${approvedProductsRes.error.message}`);
+        if (activeShipmentsRes.error) errors.push(`Active Shipments: ${activeShipmentsRes.error.message}`);
+        if (errors.length > 0) setError(errors.join(' | '));
+
         setKpis({
-          verifiedSellers: activeSellersRes.count ?? 0,
-          pendingVerifications: pendingSellersRes.count ?? 0,
-          approvedProducts: approvedProductsRes.count ?? 0,
-          activeShipments: activeShipmentsRes.count ?? 0,
+          verifiedSellers: activeSellersRes.error ? null : (activeSellersRes.count ?? 0),
+          pendingVerifications: pendingSellersRes.error ? null : (pendingSellersRes.count ?? 0),
+          approvedProducts: approvedProductsRes.error ? null : (approvedProductsRes.count ?? 0),
+          activeShipments: activeShipmentsRes.error ? null : (activeShipmentsRes.count ?? 0),
         });
       } catch (err) {
         if (active) setError((err as Error).message);
@@ -69,28 +76,35 @@ export function AdminDashboardKPIs() {
     };
   }, [connected]);
 
+  const formatValue = (val: number | null | undefined) => {
+    if (!connected) return '—';
+    if (loading) return '…';
+    if (val === null || val === undefined) return 'Error';
+    return String(val);
+  };
+
   const kpiCards = [
     {
       label: 'Verified Sellers',
-      value: !connected ? '—' : loading ? '…' : String(kpis?.verifiedSellers ?? 0),
+      value: formatValue(kpis?.verifiedSellers),
       sub: connected ? 'Active sellers in public.sellers' : 'Awaiting Supabase connection',
       icon: Store,
     },
     {
       label: 'Pending Verifications',
-      value: !connected ? '—' : loading ? '…' : String(kpis?.pendingVerifications ?? 0),
+      value: formatValue(kpis?.pendingVerifications),
       sub: connected ? 'Pending sellers awaiting review' : 'Awaiting Supabase connection',
       icon: ClipboardCheck,
     },
     {
       label: 'Approved Products',
-      value: !connected ? '—' : loading ? '…' : String(kpis?.approvedProducts ?? 0),
+      value: formatValue(kpis?.approvedProducts),
       sub: connected ? 'Approved, published & active' : 'Awaiting Supabase connection',
       icon: Package,
     },
     {
       label: 'Active Shipments',
-      value: !connected ? '—' : loading ? '…' : String(kpis?.activeShipments ?? 0),
+      value: formatValue(kpis?.activeShipments),
       sub: connected ? 'Hub-and-spoke network' : 'Awaiting Supabase connection',
       icon: Truck,
     },

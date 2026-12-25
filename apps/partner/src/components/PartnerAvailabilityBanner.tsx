@@ -19,8 +19,10 @@ interface OwnPartnerStatus {
 export function PartnerAvailabilityBanner() {
   const [partner, setPartner] = useState<OwnPartnerStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [signedIn, setSignedIn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [schemaNotice, setSchemaNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!isSupabaseConfigured()) {
@@ -28,21 +30,39 @@ export function PartnerAvailabilityBanner() {
       return;
     }
     const supabase = createBrowserSupabaseClient();
-    if (!supabase) return;
-    setLoading(true);
-    setError(null);
-    const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) {
+    if (!supabase) {
+      setError('Supabase client unavailable.');
       setLoading(false);
       return;
     }
+    setLoading(true);
+    setError(null);
+    setSchemaNotice(null);
+    const { data: userData, error: authErr } = await supabase.auth.getUser();
+    if (authErr || !userData.user) {
+      setSignedIn(false);
+      if (authErr) setError(authErr.message);
+      setLoading(false);
+      return;
+    }
+    setSignedIn(true);
     const { data, error: qErr } = await supabase
       .from('delivery_partners')
       .select('id,partner_code,status,is_available,review_note')
       .eq('user_id', userData.user.id)
       .maybeSingle();
-    if (qErr) setError(qErr.message);
-    else setPartner((data as OwnPartnerStatus | null) ?? null);
+    if (qErr) {
+      if (/review_note|does not exist|schema cache/i.test(qErr.message)) {
+        setSchemaNotice(
+          'Availability details require the latest delivery partner schema migration (00043+). Contact operations if this persists.',
+        );
+      } else {
+        setError(qErr.message);
+      }
+      setPartner(null);
+    } else {
+      setPartner((data as OwnPartnerStatus | null) ?? null);
+    }
     setLoading(false);
   }, []);
 
@@ -65,7 +85,39 @@ export function PartnerAvailabilityBanner() {
     await load();
   }
 
-  if (loading || !partner) return null;
+  if (loading) {
+    return (
+      <div className="plaz-panel p-4 text-xs text-slate-400">
+        Checking partner availability status...
+      </div>
+    );
+  }
+
+  if (schemaNotice || (error && !partner)) {
+    return (
+      <div className="plaz-panel flex items-start gap-2 border-amber-400/30 bg-amber-500/10 p-4 text-xs text-amber-100">
+        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+        <div>{schemaNotice ?? `Unable to load partner availability: ${error}`}</div>
+      </div>
+    );
+  }
+
+  if (!signedIn || !partner) {
+    return (
+      <div className="plaz-panel flex items-center justify-between gap-3 p-4 text-xs text-slate-300">
+        <span>
+          {signedIn
+            ? 'No delivery partner profile is linked to this account yet.'
+            : 'Sign in with a delivery partner account to manage availability.'}
+        </span>
+        {signedIn && (
+          <a href="/register" className="text-amber-300 underline hover:text-amber-200">
+            Complete Registration
+          </a>
+        )}
+      </div>
+    );
+  }
 
   const isActive = partner.status === 'active';
 

@@ -1,15 +1,26 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { Suspense, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
 import { loginSchema } from '@plaz/validation';
 
-export default function CustomerLoginPage() {
+function resolveSafeNextPath(raw: string | null): string {
+  if (!raw) return '/';
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) return '/';
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return '/';
+  return trimmed;
+}
+
+function CustomerLoginForm() {
   const router = useRouter();
+  const params = useSearchParams();
+  const nextPath = resolveSafeNextPath(params.get('next'));
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const configured = isSupabaseConfigured();
 
@@ -19,9 +30,12 @@ export default function CustomerLoginPage() {
     if (!parsed.success) return setMsg(parsed.error.issues[0]?.message ?? 'Invalid input');
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return setMsg('Supabase Cloud is not configured in apps/customer/.env.local.');
+    setLoading(true);
+    setMsg(null);
     const { error } = await supabase.auth.signInWithPassword(parsed.data);
+    setLoading(false);
     if (error) return setMsg(error.message);
-    router.push('/');
+    router.push(nextPath);
     router.refresh();
   }
 
@@ -59,10 +73,10 @@ export default function CustomerLoginPage() {
           />
           <button
             type="submit"
-            disabled={!configured}
+            disabled={!configured || loading}
             className="w-full rounded-lg bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
           >
-            Sign In
+            {loading ? 'Signing In...' : 'Sign In'}
           </button>
         </form>
         <Link href="/register" className="mt-4 block text-center text-xs text-sky-300 hover:underline">
@@ -70,5 +84,13 @@ export default function CustomerLoginPage() {
         </Link>
       </div>
     </div>
+  );
+}
+
+export default function CustomerLoginPage() {
+  return (
+    <Suspense fallback={<div className="mx-auto max-w-md py-10 text-xs text-slate-400">Loading sign in...</div>}>
+      <CustomerLoginForm />
+    </Suspense>
   );
 }

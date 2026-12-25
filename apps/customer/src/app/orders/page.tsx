@@ -102,8 +102,14 @@ export default function OrdersPage() {
     void load();
   }, []);
 
-  const shipmentByOrder = new Map(shipments.map((s) => [s.order_id, s]));
-  const paymentByOrder = new Map(payments.map((p) => [p.order_id, p]));
+  const shipmentByOrder = new Map<string, CustomerShipmentSummary>();
+  for (const s of shipments) {
+    if (!shipmentByOrder.has(s.order_id)) shipmentByOrder.set(s.order_id, s);
+  }
+  const paymentByOrder = new Map<string, CustomerPaymentSummary>();
+  for (const p of payments) {
+    if (!paymentByOrder.has(p.order_id)) paymentByOrder.set(p.order_id, p);
+  }
 
   return (
     <div className="space-y-4">
@@ -147,7 +153,7 @@ export default function OrdersPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          <CustomerOrderRevisions />
+          <CustomerOrderRevisions onChanged={load} />
           {orders.map((ord) => {
             const ship = shipmentByOrder.get(ord.id);
             const pay = paymentByOrder.get(ord.id);

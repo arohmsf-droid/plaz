@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { Database, Download, RefreshCw } from 'lucide-react';
-import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
+import { createBrowserSupabaseClient, escapeSafeCsvCell, isSupabaseConfigured } from '@plaz/api';
 
 interface LiveTableBrowserProps {
   tableName: string;
@@ -69,13 +69,9 @@ export function LiveTableBrowser({
   }
 
   function exportCsv() {
-    const header = columns.join(',');
+    const header = columns.map((c) => escapeSafeCsvCell(c)).join(',');
     const body = rows
-      .map((row) =>
-        columns
-          .map((c) => JSON.stringify(row[c] ?? ''))
-          .join(','),
-      )
+      .map((row) => columns.map((c) => escapeSafeCsvCell(row[c])).join(','))
       .join('\n');
     const blob = new Blob([`${header}\n${body}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);

@@ -20,10 +20,18 @@ export default function PartnerHomePage() {
             Strictly scoped by RLS to tasks assigned to the signed-in partner (<code className="text-slate-300">public.delivery_assignments</code>).
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-1 text-xs text-amber-200">
-          <Bike className="h-3.5 w-3.5" />
-          {connected ? 'Supabase Connected' : 'Awaiting Supabase Cloud'}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/register"
+            className="rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs font-medium text-amber-200 hover:bg-white/10"
+          >
+            Register as Partner
+          </Link>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-1 text-xs text-amber-200">
+            <Bike className="h-3.5 w-3.5" />
+            {connected ? 'Supabase Connected' : 'Awaiting Supabase Cloud'}
+          </span>
+        </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">

@@ -141,6 +141,11 @@ export function resolveSafeDeepLink(
   }
   if (!trimmed.startsWith('/')) return null;
   const basePath = trimmed.split(/[?#]/)[0] ?? '';
+  if (role === 'customer') {
+    if (basePath === '/orders' || basePath === '/cart') return trimmed;
+    if (/^\/products\/[a-zA-Z0-9_-]+$/.test(basePath)) return trimmed;
+    return null;
+  }
   if (role === 'partner') {
     return allowed.some((p) => (p === '/' ? basePath === '/' : basePath === p || basePath.startsWith(`${p}/`)))
       ? trimmed

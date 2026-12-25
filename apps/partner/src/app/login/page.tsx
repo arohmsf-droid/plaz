@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Lock } from 'lucide-react';
 import { ADMIN_PORTAL_ROLES } from '@plaz/types';
@@ -90,6 +91,9 @@ function PartnerLoginForm() {
         >
           {loading ? 'Signing in...' : 'Sign In'}
         </button>
+        <Link href="/register" className="block text-center text-xs text-amber-300 hover:underline">
+          New delivery partner? Register &amp; complete KYC →
+        </Link>
       </form>
     </div>
   );

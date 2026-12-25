@@ -43,6 +43,7 @@ export function PartnerCustodyWorklist() {
   const [shipments, setShipments] = useState<Record<string, ShipmentRecord>>({});
   const [authByOrder, setAuthByOrder] = useState<Record<string, CustomerDeliveryAuthorisation>>({});
   const [hubs, setHubs] = useState<ActiveHubOption[]>([]);
+  const [partnerStatus, setPartnerStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [nextByShip, setNextByShip] = useState<Record<string, ShipmentStatus>>({});
@@ -70,6 +71,17 @@ export function PartnerCustodyWorklist() {
     }
     setLoading(true);
     setError(null);
+    const { data: userData } = await supabase.auth.getUser();
+    if (userData.user) {
+      const { data: partnerRow } = await supabase
+        .from('delivery_partners')
+        .select('status')
+        .eq('user_id', userData.user.id)
+        .maybeSingle();
+      setPartnerStatus((partnerRow as { status?: string } | null)?.status ?? null);
+    } else {
+      setPartnerStatus(null);
+    }
     const res = await fetchPartnerActiveWorklist(supabase);
     if (res.error || !res.data) {
       setError(res.error ?? 'Failed to load partner worklist.');
@@ -251,8 +263,20 @@ export function PartnerCustodyWorklist() {
     await load();
   }
 
+  const isPartnerActive = partnerStatus === 'active';
+
   return (
     <div className="mt-5 space-y-4 text-xs">
+      {!loading && !isPartnerActive && (
+        <div className="flex items-start gap-2 rounded border border-amber-400/40 bg-amber-500/15 p-3 text-amber-100">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <span>
+            Operational actions are locked because your delivery partner account is{' '}
+            <strong>{partnerStatus ?? 'not active'}</strong>. Only approved active partners can accept
+            assignments, update custody, or submit POD.
+          </span>
+        </div>
+      )}
       <div className="rounded border border-amber-400/30 bg-amber-500/10 p-3 text-amber-100">
         If the customer is unavailable, leave the parcel at the authorised drop location, call once
         to inform them, and continue to the next delivery. Do not wait. If the location is unsafe,
@@ -349,9 +373,9 @@ export function PartnerCustodyWorklist() {
                       {a.status === 'assigned' && (
                         <button
                           type="button"
-                          disabled={busyId === a.id}
+                          disabled={busyId === a.id || !isPartnerActive}
                           onClick={() => void advanceAssignment(a, 'accepted')}
-                          className="rounded bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                          className="rounded bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Accept Assignment
                         </button>
@@ -359,9 +383,9 @@ export function PartnerCustodyWorklist() {
                       {a.status === 'accepted' && (
                         <button
                           type="button"
-                          disabled={busyId === a.id}
+                          disabled={busyId === a.id || !isPartnerActive}
                           onClick={() => void advanceAssignment(a, 'picked_up')}
-                          className="rounded bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                          className="rounded bg-sky-600 px-2.5 py-1 font-medium text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Confirm Pickup
                         </button>
@@ -369,9 +393,9 @@ export function PartnerCustodyWorklist() {
                       {a.status === 'picked_up' && (
                         <button
                           type="button"
-                          disabled={busyId === a.id}
+                          disabled={busyId === a.id || !isPartnerActive}
                           onClick={() => void advanceAssignment(a, 'in_transit')}
-                          className="rounded bg-amber-600 px-2.5 py-1 font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+                          className="rounded bg-amber-600 px-2.5 py-1 font-medium text-white hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Mark In Transit
                         </button>
@@ -396,7 +420,7 @@ export function PartnerCustodyWorklist() {
                             type="file"
                             accept="image/jpeg,image/png,image/webp"
                             capture="environment"
-                            disabled={busyId === ship.id}
+                            disabled={busyId === ship.id || !isPartnerActive}
                             onChange={(e) => void uploadPodPhoto(a, ship, e.target.files?.[0] ?? null)}
                             className="text-slate-300 sm:col-span-2"
                           />
@@ -444,12 +468,13 @@ export function PartnerCustodyWorklist() {
                             type="button"
                             disabled={
                               busyId === ship.id ||
+                              !isPartnerActive ||
                               !auth ||
                               !uploaded ||
                               uploaded.scanStatus !== 'clean'
                             }
                             onClick={() => void completePod(a, ship)}
-                            className="rounded bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                            className="rounded bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             Submit POD &amp; Complete Delivery
                           </button>
@@ -489,9 +514,9 @@ export function PartnerCustodyWorklist() {
                         </select>
                         <button
                           type="button"
-                          disabled={busyId === ship.id}
+                          disabled={busyId === ship.id || !isPartnerActive}
                           onClick={() => void advanceShipment(a, ship)}
-                          className="rounded border border-white/15 bg-white/5 px-2.5 py-1 text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                          className="rounded border border-white/15 bg-white/5 px-2.5 py-1 text-slate-200 hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Record Custody / Exception
                         </button>
