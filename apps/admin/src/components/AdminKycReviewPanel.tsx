@@ -55,38 +55,34 @@ export function AdminKycReviewPanel() {
     void load();
   }, [load]);
 
-  async function decide(row: AdminDocRow, action: 'approved' | 'rejected') {
+  async function decide(row: AdminDocRow, action: 'approve' | 'reject' | 'more_info') {
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return;
     const reason = (reasonById[row.id] ?? '').trim();
-    if (action === 'approved' && row.scan_status !== 'clean') {
+    if (action === 'approve' && row.scan_status !== 'clean') {
       setError(`Cannot approve document until malware scan_status is "clean" (current: ${row.scan_status}).`);
       return;
     }
-    if (action === 'rejected' && reason.length < 5) {
-      setError('Provide a clear rejection reason (min 5 characters) before rejecting a document.');
+    if ((action === 'reject' || action === 'more_info') && reason.length < 5) {
+      setError(`Provide a clear note (min 5 characters) for ${action}.`);
       return;
     }
     setBusyId(row.id);
     setError(null);
     setMsg(null);
-    const { data: userData } = await supabase.auth.getUser();
-    const { error: uErr } = await supabase
-      .from('seller_documents')
-      .update({
-        status: action,
-        rejection_reason: action === 'rejected' ? reason : null,
-        reviewed_by: userData.user?.id ?? null,
-        reviewed_at: new Date().toISOString(),
-      })
-      .eq('id', row.id);
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc('review_seller_document', {
+      p_document_id: row.id,
+      p_action: action,
+      p_note: reason || null,
+    });
     setBusyId(null);
-    if (uErr) {
-      setError(uErr.message);
+    if (rpcErr) {
+      setError(rpcErr.message);
       return;
     }
+    const nextStatus = (rpcRes as { status?: string } | null)?.status ?? action;
     setReasonById((prev) => ({ ...prev, [row.id]: '' }));
-    setMsg(`Document ${row.document_type} marked ${action}.`);
+    setMsg(`Document ${row.document_type} marked ${nextStatus} (audited).`);
     await load();
   }
 
@@ -150,7 +146,7 @@ export function AdminKycReviewPanel() {
                     type="button"
                     disabled={busyId === r.id || r.scan_status !== 'clean'}
                     title={r.scan_status !== 'clean' ? 'Approval requires scan_status = clean' : undefined}
-                    onClick={() => void decide(r, 'approved')}
+                    onClick={() => void decide(r, 'approve')}
                     className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" /> Approve
@@ -158,7 +154,15 @@ export function AdminKycReviewPanel() {
                   <button
                     type="button"
                     disabled={busyId === r.id}
-                    onClick={() => void decide(r, 'rejected')}
+                    onClick={() => void decide(r, 'more_info')}
+                    className="rounded border border-amber-400/30 bg-amber-500/15 px-2.5 py-1 text-amber-100 hover:bg-amber-500/25 disabled:opacity-50"
+                  >
+                    More Info
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === r.id}
+                    onClick={() => void decide(r, 'reject')}
                     className="inline-flex items-center gap-1 rounded border border-rose-400/30 bg-rose-500/15 px-2.5 py-1 text-rose-100 hover:bg-rose-500/25 disabled:opacity-50"
                   >
                     <XCircle className="h-3.5 w-3.5" /> Reject

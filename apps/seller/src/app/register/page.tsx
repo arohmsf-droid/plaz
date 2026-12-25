@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { maskPan, sellerOnboardingSchema } from '@plaz/validation';
 import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
@@ -8,6 +8,11 @@ import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
 const SELLER_AGREEMENT_VERSION = '2026-v1';
 
 export default function SellerRegisterPage() {
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMsg, setAuthMsg] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
   const [form, setForm] = useState({
     businessName: '',
     legalEntityName: '',
@@ -30,7 +35,62 @@ export default function SellerRegisterPage() {
     payoutIfsc: '',
     agreementAccepted: false,
   });
+  const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    void supabase.auth.getUser().then(({ data }) => {
+      setAuthUserId(data.user?.id ?? null);
+      if (data.user?.email) {
+        setForm((prev) => ({ ...prev, email: prev.email || data.user?.email || '' }));
+      }
+    });
+  }, []);
+
+  async function onSignUp(e: FormEvent) {
+    e.preventDefault();
+    setAuthMsg(null);
+    if (!isSupabaseConfigured()) {
+      setAuthMsg({ type: 'err', msg: 'Supabase Cloud is not configured in apps/seller/.env.local.' });
+      return;
+    }
+    if (!authEmail.trim() || authPassword.length < 8) {
+      setAuthMsg({ type: 'err', msg: 'Enter a valid email and a password of at least 8 characters.' });
+      return;
+    }
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setAuthBusy(true);
+    const { data, error } = await supabase.auth.signUp({
+      email: authEmail.trim(),
+      password: authPassword,
+    });
+    setAuthBusy(false);
+    if (error) {
+      setAuthMsg({ type: 'err', msg: error.message });
+      return;
+    }
+    if (data.user?.identities && data.user.identities.length === 0) {
+      setAuthMsg({
+        type: 'err',
+        msg: 'An account with this email already exists. Please sign in instead.',
+      });
+      return;
+    }
+    if (data.session?.user) {
+      setAuthUserId(data.session.user.id);
+      setForm((prev) => ({ ...prev, email: prev.email || authEmail.trim() }));
+      setAuthMsg({ type: 'ok', msg: 'Account created and signed in. Complete your business profile below.' });
+    } else {
+      setAuthMsg({
+        type: 'ok',
+        msg: 'Account created. Please verify your email address, then sign in to submit your seller application.',
+      });
+    }
+  }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -71,42 +131,49 @@ export default function SellerRegisterPage() {
     if (!supabase) return;
     const { data: userData } = await supabase.auth.getUser();
     if (!userData.user) {
-      setStatus({ type: 'err', msg: 'Sign in first before submitting your seller business profile.' });
+      setStatus({
+        type: 'err',
+        msg: 'Create an account above (or sign in) and verify your email before submitting your seller application.',
+      });
       return;
     }
-    const slug = parsed.data.businessName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     const maskedPan = maskPan(parsed.data.pan);
-    const acceptedAt = new Date().toISOString();
 
-    const { error } = await supabase.from('sellers').insert({
-      user_id: userData.user.id,
-      business_name: parsed.data.businessName,
-      legal_entity_name: parsed.data.legalEntityName ?? null,
-      legal_entity_type: parsed.data.legalEntityType ?? null,
-      slug: `${slug}-${Date.now().toString().slice(-4)}`,
-      business_email: parsed.data.email,
-      business_phone: parsed.data.phone,
-      address_line_1: parsed.data.addressLine1 ?? parsed.data.city,
-      city: parsed.data.city,
-      state: parsed.data.state,
-      postal_code: parsed.data.postalCode,
-      pickup_address_line_1: form.separatePickup ? parsed.data.pickupAddressLine1 ?? null : parsed.data.addressLine1 ?? null,
-      pickup_city: form.separatePickup ? parsed.data.pickupCity ?? null : parsed.data.city,
-      pickup_state: form.separatePickup ? parsed.data.pickupState ?? null : parsed.data.state,
-      pickup_postal_code: form.separatePickup ? parsed.data.pickupPostalCode ?? null : parsed.data.postalCode,
-      pan_masked: maskedPan,
-      fssai_license_number: parsed.data.fssaiLicenseNumber ?? null,
-      gstin: parsed.data.gstin ?? null,
-      payout_account_last4: parsed.data.payoutAccountLast4 ?? null,
-      payout_ifsc: parsed.data.payoutIfsc ?? null,
-      agreement_accepted_at: acceptedAt,
-      agreement_version: SELLER_AGREEMENT_VERSION,
-      status: 'pending',
+    setBusy(true);
+    const { data: rpcRes, error } = await supabase.rpc('register_seller_application', {
+      p_business_name: parsed.data.businessName,
+      p_legal_entity_name: parsed.data.legalEntityName ?? null,
+      p_legal_entity_type: parsed.data.legalEntityType ?? null,
+      p_business_email: parsed.data.email,
+      p_business_phone: parsed.data.phone,
+      p_address_line_1: parsed.data.addressLine1 ?? parsed.data.city,
+      p_city: parsed.data.city,
+      p_state: parsed.data.state,
+      p_postal_code: parsed.data.postalCode,
+      p_pickup_address_line_1: form.separatePickup
+        ? parsed.data.pickupAddressLine1 ?? null
+        : parsed.data.addressLine1 ?? null,
+      p_pickup_city: form.separatePickup ? parsed.data.pickupCity ?? null : parsed.data.city,
+      p_pickup_state: form.separatePickup ? parsed.data.pickupState ?? null : parsed.data.state,
+      p_pickup_postal_code: form.separatePickup
+        ? parsed.data.pickupPostalCode ?? null
+        : parsed.data.postalCode,
+      p_pan_masked: maskedPan,
+      p_fssai_license_number: parsed.data.fssaiLicenseNumber ?? null,
+      p_gstin: parsed.data.gstin ?? null,
+      p_payout_account_last4: parsed.data.payoutAccountLast4 ?? null,
+      p_payout_ifsc: parsed.data.payoutIfsc ?? null,
+      p_agreement_version: SELLER_AGREEMENT_VERSION,
     });
+    setBusy(false);
     if (error) {
       setStatus({ type: 'err', msg: error.message });
     } else {
-      setStatus({ type: 'ok', msg: 'Seller profile submitted with status PENDING for PLAZ verification.' });
+      const slug = (rpcRes as { slug?: string } | null)?.slug ?? '';
+      setStatus({
+        type: 'ok',
+        msg: `Seller application submitted${slug ? ` (${slug})` : ''} with status PENDING. Next step: sign in to upload mandatory KYC documents under /seller/kyc for admin review.`,
+      });
     }
   }
 
@@ -123,6 +190,56 @@ export default function SellerRegisterPage() {
           bank last-4 digits are stored in the seller profile; upload full KYC evidence securely
           under the KYC section.
         </p>
+
+        {!authUserId && (
+          <form onSubmit={onSignUp} className="mt-5 space-y-3 rounded-lg border border-white/10 bg-plaz-navy-950/60 p-4 text-xs">
+            <div className="font-semibold text-white">Step 1: Create Seller Account</div>
+            <p className="text-slate-400">
+              Already have an account?{' '}
+              <Link href="/login" className="text-emerald-300 underline">
+                Sign in here
+              </Link>
+              .
+            </p>
+            {authMsg && (
+              <div
+                className={`rounded border p-2.5 ${
+                  authMsg.type === 'ok'
+                    ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-100'
+                    : 'border-red-400/35 bg-red-500/15 text-red-100'
+                }`}
+              >
+                {authMsg.msg}
+              </div>
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <input
+                type="email"
+                required
+                placeholder="Account email"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                className="rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                placeholder="Password (min 8 chars)"
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                className="rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={authBusy}
+              className="rounded-lg bg-sky-600 px-4 py-2 font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              {authBusy ? 'Creating account...' : 'Create Account'}
+            </button>
+          </form>
+        )}
 
         {status && (
           <div
@@ -249,9 +366,10 @@ export default function SellerRegisterPage() {
           <div className="sm:col-span-2">
             <button
               type="submit"
-              className="w-full rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500"
+              disabled={busy}
+              className="w-full rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
             >
-              Validate &amp; Submit Seller Application
+              {busy ? 'Submitting...' : 'Validate & Submit Seller Application'}
             </button>
           </div>
         </form>

@@ -17,6 +17,11 @@ interface HubOption {
 }
 
 export default function PartnerRegisterPage() {
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMsg, setAuthMsg] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
   const [hubs, setHubs] = useState<HubOption[]>([]);
   const [partnerType, setPartnerType] = useState<PartnerType>('individual');
   const [form, setForm] = useState({
@@ -37,6 +42,9 @@ export default function PartnerRegisterPage() {
     if (!isSupabaseConfigured()) return;
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return;
+    void supabase.auth.getUser().then(({ data }) => {
+      setAuthUserId(data.user?.id ?? null);
+    });
     void supabase
       .from('collection_hubs')
       .select('id,code,name')
@@ -46,6 +54,47 @@ export default function PartnerRegisterPage() {
         if (data) setHubs(data as HubOption[]);
       });
   }, []);
+
+  async function onSignUp(e: FormEvent) {
+    e.preventDefault();
+    setAuthMsg(null);
+    if (!isSupabaseConfigured()) {
+      setAuthMsg({ type: 'err', msg: 'Supabase Cloud is not configured.' });
+      return;
+    }
+    if (!authEmail.trim() || authPassword.length < 8) {
+      setAuthMsg({ type: 'err', msg: 'Enter a valid email and a password of at least 8 characters.' });
+      return;
+    }
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setAuthBusy(true);
+    const { data, error } = await supabase.auth.signUp({
+      email: authEmail.trim(),
+      password: authPassword,
+    });
+    setAuthBusy(false);
+    if (error) {
+      setAuthMsg({ type: 'err', msg: error.message });
+      return;
+    }
+    if (data.user?.identities && data.user.identities.length === 0) {
+      setAuthMsg({
+        type: 'err',
+        msg: 'An account with this email already exists. Please sign in instead.',
+      });
+      return;
+    }
+    if (data.session?.user) {
+      setAuthUserId(data.session.user.id);
+      setAuthMsg({ type: 'ok', msg: 'Account created and signed in. Complete your partner application below.' });
+    } else {
+      setAuthMsg({
+        type: 'ok',
+        msg: 'Account created. Please verify your email address, then sign in to submit your partner application.',
+      });
+    }
+  }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -97,6 +146,56 @@ export default function PartnerRegisterPage() {
           All new applications start as <strong>pending / offline</strong>. Full driving licence
           numbers are masked before storage; upload KYC evidence privately below.
         </p>
+
+        {!authUserId && (
+          <form onSubmit={onSignUp} className="mt-4 space-y-3 rounded border border-white/10 bg-plaz-navy-950/60 p-4 text-xs">
+            <div className="font-semibold text-white">Step 1: Create Partner Account</div>
+            <p className="text-slate-400">
+              Already registered?{' '}
+              <Link href="/login" className="text-sky-300 underline">
+                Sign in here
+              </Link>
+              .
+            </p>
+            {authMsg && (
+              <div
+                className={`rounded border p-2.5 ${
+                  authMsg.type === 'ok'
+                    ? 'border-emerald-400/30 bg-emerald-500/15 text-emerald-100'
+                    : 'border-rose-400/30 bg-rose-500/15 text-rose-100'
+                }`}
+              >
+                {authMsg.msg}
+              </div>
+            )}
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                type="email"
+                required
+                placeholder="Account email"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                className="rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-white"
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                placeholder="Password (min 8 chars)"
+                value={authPassword}
+                onChange={(e) => setAuthPassword(e.target.value)}
+                className="rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-white"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={authBusy}
+              className="rounded bg-sky-600 px-4 py-1.5 font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              {authBusy ? 'Creating account...' : 'Create Account'}
+            </button>
+          </form>
+        )}
 
         {status && (
           <div

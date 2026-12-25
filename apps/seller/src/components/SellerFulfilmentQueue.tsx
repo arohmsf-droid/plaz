@@ -4,15 +4,18 @@ import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
 import {
   createBrowserSupabaseClient,
+  fetchOrderRevisions,
   fetchSellerFulfilmentGroups,
   isSupabaseConfigured,
   respondToFulfilmentGroup,
   type FulfilmentDecision,
   type FulfilmentGroupRow,
+  type OrderRevisionRow,
 } from '@plaz/api';
 
 export function SellerFulfilmentQueue() {
   const [rows, setRows] = useState<FulfilmentGroupRow[]>([]);
+  const [revisionsByOrder, setRevisionsByOrder] = useState<Record<string, OrderRevisionRow[]>>({});
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [reasonByGroup, setReasonByGroup] = useState<Record<string, string>>({});
@@ -41,6 +44,21 @@ export function SellerFulfilmentQueue() {
         }
       }
       setQtyByItem(qInit);
+      const orderIds = Array.from(new Set(list.map((g) => g.order_id)));
+      if (orderIds.length > 0) {
+        const revRes = await fetchOrderRevisions(supabase, orderIds);
+        if (!revRes.error && revRes.data) {
+          const map: Record<string, OrderRevisionRow[]> = {};
+          for (const rev of revRes.data) {
+            const bucket = map[rev.order_id] ?? [];
+            bucket.push(rev);
+            map[rev.order_id] = bucket;
+          }
+          setRevisionsByOrder(map);
+        }
+      } else {
+        setRevisionsByOrder({});
+      }
     }
     setLoading(false);
   }, []);
@@ -141,6 +159,30 @@ export function SellerFulfilmentQueue() {
                 {g.rejected_reason && (
                   <div className="text-[11px] text-amber-200">Reason: {g.rejected_reason}</div>
                 )}
+                {(() => {
+                  const revs = revisionsByOrder[g.order_id] ?? [];
+                  if (revs.length === 0) return null;
+                  return (
+                    <div className="space-y-1 rounded border border-sky-400/20 bg-sky-500/5 p-2.5 text-[11px] text-slate-300">
+                      <div className="font-semibold text-sky-200">
+                        Order Revisions ({revs.length})
+                      </div>
+                      {revs.map((rev) => (
+                        <div key={rev.id} className="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            Rev #{rev.revision_number} · <strong>{rev.status}</strong> · {rev.accepted_units}{' '}
+                            accepted / {rev.rejected_units} rejected · Total ₹
+                            {Number(rev.revised_grand_total_inr).toFixed(2)}
+                            {rev.customer_note ? ` — "${rev.customer_note}"` : ''}
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {new Date(rev.created_at).toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
                 {isPending && (
                   <div className="flex flex-col gap-2 pt-1 sm:flex-row">
                     <input

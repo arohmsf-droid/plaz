@@ -292,14 +292,26 @@ export async function getOfferAvailability(
 // Customer Private Reads & Checkout Edge Functions
 // =============================================================================
 
+export interface CustomerRefundSummary {
+  id: string;
+  order_id: string;
+  payment_id: string;
+  amount_inr: number;
+  reason: string;
+  status: string;
+  completed_at: string | null;
+  created_at: string;
+}
+
 export async function fetchCustomerOrdersBundle(supabase: SupabaseClient): Promise<
   ApiResult<{
     orders: CustomerOrderSummary[];
     shipments: CustomerShipmentSummary[];
     payments: CustomerPaymentSummary[];
+    refunds: CustomerRefundSummary[];
   }>
 > {
-  const [ordRes, shipRes, payRes] = await Promise.all([
+  const [ordRes, shipRes, payRes, refRes] = await Promise.all([
     supabase
       .from('orders')
       .select('id,order_number,order_type,status,grand_total_inr,currency,placed_at,created_at')
@@ -315,17 +327,24 @@ export async function fetchCustomerOrdersBundle(supabase: SupabaseClient): Promi
       .select('id,order_id,gateway_name,payment_method,amount_inr,currency,status,captured_at,expires_at,created_at')
       .order('created_at', { ascending: false })
       .limit(50),
+    supabase
+      .from('refunds')
+      .select('id,order_id,payment_id,amount_inr,reason,status,completed_at,created_at')
+      .order('created_at', { ascending: false })
+      .limit(50),
   ]);
 
   if (ordRes.error) return { data: null, error: ordRes.error.message };
   if (shipRes.error) return { data: null, error: shipRes.error.message };
   if (payRes.error) return { data: null, error: payRes.error.message };
+  if (refRes.error) return { data: null, error: refRes.error.message };
 
   return {
     data: {
       orders: (ordRes.data ?? []) as CustomerOrderSummary[],
       shipments: (shipRes.data ?? []) as CustomerShipmentSummary[],
       payments: (payRes.data ?? []) as CustomerPaymentSummary[],
+      refunds: (refRes.data ?? []) as CustomerRefundSummary[],
     },
     error: null,
   };

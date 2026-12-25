@@ -16,6 +16,7 @@ import {
   type CustomerDeliveryAuthorisation,
   type CustomerOrderSummary,
   type CustomerPaymentSummary,
+  type CustomerRefundSummary,
   type CustomerShipmentSummary,
   type DeliveryPodRecord,
   type ShipmentCustodyEvent,
@@ -37,6 +38,7 @@ export default function OrdersPage() {
   const [orders, setOrders] = useState<CustomerOrderSummary[]>([]);
   const [shipments, setShipments] = useState<CustomerShipmentSummary[]>([]);
   const [payments, setPayments] = useState<CustomerPaymentSummary[]>([]);
+  const [refunds, setRefunds] = useState<CustomerRefundSummary[]>([]);
   const [eventsByShip, setEventsByShip] = useState<Record<string, ShipmentCustodyEvent[]>>({});
   const [authByOrder, setAuthByOrder] = useState<Record<string, CustomerDeliveryAuthorisation>>({});
   const [podByOrder, setPodByOrder] = useState<Record<string, DeliveryPodRecord>>({});
@@ -69,6 +71,7 @@ export default function OrdersPage() {
       setOrders(res.data.orders);
       setShipments(res.data.shipments);
       setPayments(res.data.payments);
+      setRefunds(res.data.refunds);
       const nextEvents: Record<string, ShipmentCustodyEvent[]> = {};
       await Promise.all(
         res.data.shipments.map(async (s) => {
@@ -109,6 +112,12 @@ export default function OrdersPage() {
   const paymentByOrder = new Map<string, CustomerPaymentSummary>();
   for (const p of payments) {
     if (!paymentByOrder.has(p.order_id)) paymentByOrder.set(p.order_id, p);
+  }
+  const refundsByOrder = new Map<string, CustomerRefundSummary[]>();
+  for (const rf of refunds) {
+    const existing = refundsByOrder.get(rf.order_id) ?? [];
+    existing.push(rf);
+    refundsByOrder.set(rf.order_id, existing);
   }
 
   return (
@@ -230,6 +239,28 @@ export default function OrdersPage() {
                   payment={pay}
                   onRefresh={load}
                 />
+
+                {(refundsByOrder.get(ord.id) ?? []).length > 0 && (
+                  <div className="space-y-1 rounded border border-sky-400/20 bg-sky-500/5 p-2.5 text-[11px] text-slate-200">
+                    <div className="font-semibold text-sky-200">Refund Details (read-only)</div>
+                    {(refundsByOrder.get(ord.id) ?? []).map((rf) => (
+                      <div key={rf.id} className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          <strong>₹{Number(rf.amount_inr).toFixed(2)}</strong> ·{' '}
+                          <span className="rounded border border-white/15 px-1.5 py-0.5 text-[10px]">
+                            {rf.status}
+                          </span>{' '}
+                          — {rf.reason}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {rf.completed_at
+                            ? `Completed ${new Date(rf.completed_at).toLocaleString()}`
+                            : `Requested ${new Date(rf.created_at).toLocaleString()}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 <CustomerDeliveryPodPanel
                   orderId={ord.id}
