@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   RefreshControl,
   SafeAreaView,
   ScrollView,
@@ -37,6 +38,8 @@ import {
 import {
   canSafelyRetryOfflineAction,
   canSubmitDropAndGoPod,
+  canTogglePartnerAvailability,
+  createAvailabilityToggleController,
   formatInr,
   formatShortDate,
   getNextAssignmentStatuses,
@@ -137,8 +140,9 @@ export default function App() {
   const [podNote, setPodNote] = useState('');
   const [podMessage, setPodMessage] = useState<string | null>(null);
 
-  // Duplicate-action guard & single-flight offline replay coordinator
+  // Duplicate-action guard, availability controller & single-flight offline replay coordinator
   const inFlightRef = useRef<Set<string>>(new Set());
+  const availabilityControllerRef = useRef(createAvailabilityToggleController());
   const replayCoordinatorRef = useRef(createOfflineQueueReplayCoordinator());
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -370,24 +374,27 @@ export default function App() {
 
   async function handleToggleAvailability(nextValue: boolean) {
     if (!userId || !profile) return;
-    if (!activePartner) {
-      setDataError(getPartnerLockoutMessage(profile.status));
-      return;
-    }
+    const confirmed = Boolean(profile.is_available);
     await withActionLock('availability', async () => {
-      setIsAvailable(nextValue);
-      const res = await partnerSetAvailabilityRpc(nextValue);
-      if (res.error || !res.data) {
-        setIsAvailable(!nextValue);
-        if (isAuthSessionExpiredError(res.error)) setSessionExpired(true);
-        setDataError(res.error ?? 'Unable to update availability.');
-      } else {
-        setIsAvailable(res.data.is_available);
-        setProfile((prev) => (prev ? { ...prev, is_available: res.data!.is_available } : prev));
-        setActionMessage(
-          res.data.is_available ? 'You are now Online for assignments.' : 'You are now Offline.',
-        );
+      setDataError(null);
+      const outcome = await availabilityControllerRef.current.toggle({
+        partnerStatus: profile.status,
+        isOnline,
+        lastConfirmed: confirmed,
+        nextValue,
+        updateRpc: partnerSetAvailabilityRpc,
+      });
+      // Server is authoritative: never leave optimistic value on error.
+      setIsAvailable(outcome.isAvailable);
+      if (outcome.sessionExpired) setSessionExpired(true);
+      if (!outcome.updated) {
+        if (outcome.error) setDataError(outcome.error);
+        return;
       }
+      setProfile((prev) => (prev ? { ...prev, is_available: outcome.isAvailable } : prev));
+      setActionMessage(
+        outcome.isAvailable ? 'You are now Online for assignments.' : 'You are now Offline.',
+      );
     });
   }
 
@@ -693,6 +700,12 @@ export default function App() {
     .filter((a) => a.status === 'completed')
     .reduce((sum, a) => sum + Number(a.partner_payout_inr ?? 0), 0);
   const unreadNotifications = notifications.filter((n) => !n.read_at).length;
+  const availabilityGate = canTogglePartnerAvailability({
+    partnerStatus: profile?.status,
+    isOnline,
+    isUpdating: busyKey === 'availability',
+    currentValue: isAvailable,
+  });
 
   return (
     <SafeAreaView style={styles.root}>
@@ -718,11 +731,19 @@ export default function App() {
             </Text>
           </View>
         </View>
-        <View style={styles.availabilityRow}>
-          <Text style={styles.availLabel}>{isAvailable ? 'Online' : 'Offline'}</Text>
+        <View
+          style={[
+            styles.availabilityRow,
+            !availabilityGate.allowed && styles.availabilityDisabled,
+          ]}
+        >
+          {busyKey === 'availability' && (
+            <ActivityIndicator size="small" color={deliveryTheme.sky} />
+          )}
+          <Text style={styles.availLabel}>{availabilityGate.label}</Text>
           <Switch
             value={isAvailable}
-            disabled={!activePartner || busyKey === 'availability' || !isOnline}
+            disabled={!availabilityGate.allowed}
             onValueChange={(v: boolean) => void handleToggleAvailability(v)}
           />
         </View>
@@ -1196,6 +1217,7 @@ const styles = StyleSheet.create({
   title: { color: deliveryTheme.text, fontWeight: '700', fontSize: 16 },
   subtitle: { color: deliveryTheme.sky, fontSize: 11 },
   availabilityRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  availabilityDisabled: { opacity: 0.55 },
   availLabel: { color: deliveryTheme.text, fontSize: 12 },
   content: { padding: 16, gap: 14 },
   warningCard: {

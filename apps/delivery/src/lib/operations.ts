@@ -371,3 +371,114 @@ export function formatShortDate(iso: string | null | undefined): string {
 export function humanizeStatus(status: string): string {
   return status.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
+
+export interface AvailabilityToggleGate {
+  allowed: boolean;
+  label: string;
+  reason?: string;
+}
+
+/**
+ * Determines whether the partner Online/Offline switch is interactive.
+ * Only active, approved partners while online and idle may toggle availability.
+ */
+export function canTogglePartnerAvailability(input: {
+  partnerStatus: PartnerAccountStatus | string | null | undefined;
+  isOnline: boolean;
+  isUpdating: boolean;
+  currentValue: boolean;
+}): AvailabilityToggleGate {
+  if (input.isUpdating) {
+    return { allowed: false, label: 'Updating...', reason: 'Availability update in progress.' };
+  }
+  if (!isPartnerActive(input.partnerStatus)) {
+    return {
+      allowed: false,
+      label: 'Locked',
+      reason: getPartnerLockoutMessage(input.partnerStatus) ?? 'Account must be active to go online.',
+    };
+  }
+  if (!input.isOnline) {
+    return {
+      allowed: false,
+      label: input.currentValue ? 'Online' : 'Offline',
+      reason: 'Reconnect to the internet to change your availability.',
+    };
+  }
+  return {
+    allowed: true,
+    label: input.currentValue ? 'Online' : 'Offline',
+  };
+}
+
+/**
+ * Server-authoritative availability toggle coordinator (F12.6D).
+ * - Never performs optimistic mutations before server confirmation.
+ * - Blocks concurrent overlapping switch attempts.
+ * - Always restores the exact last confirmed server state on failure.
+ */
+export function createAvailabilityToggleController() {
+  let inFlight = false;
+
+  return {
+    isUpdating(): boolean {
+      return inFlight;
+    },
+
+    async toggle(input: {
+      partnerStatus: PartnerAccountStatus | string | null | undefined;
+      isOnline: boolean;
+      lastConfirmed: boolean;
+      nextValue: boolean;
+      updateRpc: (
+        next: boolean,
+      ) => Promise<{ data: { is_available: boolean } | null; error: string | null }>;
+    }): Promise<{
+      updated: boolean;
+      isAvailable: boolean;
+      error?: string;
+      sessionExpired?: boolean;
+    }> {
+      const gate = canTogglePartnerAvailability({
+        partnerStatus: input.partnerStatus,
+        isOnline: input.isOnline,
+        isUpdating: inFlight,
+        currentValue: input.lastConfirmed,
+      });
+      if (!gate.allowed) {
+        return {
+          updated: false,
+          isAvailable: input.lastConfirmed,
+          error: gate.reason,
+        };
+      }
+
+      inFlight = true;
+      try {
+        const res = await input.updateRpc(input.nextValue);
+        if (res.error || !res.data) {
+          return {
+            updated: false,
+            isAvailable: input.lastConfirmed,
+            error: res.error ?? 'Unable to update availability.',
+            sessionExpired: isAuthSessionExpiredError(res.error),
+          };
+        }
+        return {
+          updated: true,
+          isAvailable: Boolean(res.data.is_available),
+        };
+      } catch (err) {
+        const message = (err as Error).message || 'Unable to update availability.';
+        return {
+          updated: false,
+          isAvailable: input.lastConfirmed,
+          error: message,
+          sessionExpired: isAuthSessionExpiredError(message),
+        };
+      } finally {
+        inFlight = false;
+      }
+    },
+  };
+}
