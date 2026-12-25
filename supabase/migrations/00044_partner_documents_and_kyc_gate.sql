@@ -460,6 +460,12 @@ BEGIN
     END IF;
   END IF;
 
+  IF v_action = 'reactivate' AND v_before.status <> 'suspended'::public.account_status THEN
+    RAISE EXCEPTION 'Only suspended delivery partners can be reactivated (current: %). Use approve for KYC onboarding.',
+      v_before.status
+      USING ERRCODE = 'P0001';
+  END IF;
+
   IF v_action IN ('approve', 'reactivate') THEN
     UPDATE public.delivery_partners
        SET status      = 'active'::public.account_status,

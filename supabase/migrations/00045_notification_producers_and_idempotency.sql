@@ -302,18 +302,30 @@ BEGIN
       'seller.registered:' || NEW.id::text,
       jsonb_build_object('status', NEW.status::text)
     );
-  ELSIF TG_OP = 'UPDATE' AND NEW.status IS DISTINCT FROM OLD.status THEN
+  ELSIF TG_OP = 'UPDATE' AND (
+    NEW.status IS DISTINCT FROM OLD.status
+    OR NEW.lifecycle_status IS DISTINCT FROM OLD.lifecycle_status
+  ) THEN
     PERFORM public.emit_notification(
       NEW.user_id,
       'seller.status_changed',
       'seller_review',
       'Seller account status updated',
-      'Your seller account status changed to ' || replace(NEW.status::text, '_', ' ') || '.',
+      CASE
+        WHEN NEW.lifecycle_status::text = 'more_info_required'
+          AND NEW.lifecycle_status IS DISTINCT FROM OLD.lifecycle_status
+        THEN 'Additional information is required for your seller KYC review.'
+        ELSE 'Your seller account status changed to ' || replace(NEW.status::text, '_', ' ') || '.'
+      END,
       'seller',
       NEW.id,
       '/seller/kyc',
-      'seller.status:' || NEW.id::text || ':' || NEW.status::text,
-      jsonb_build_object('from_status', OLD.status::text, 'to_status', NEW.status::text)
+      'seller.status:' || NEW.id::text || ':' || NEW.status::text || ':' || COALESCE(NEW.lifecycle_status::text, 'none'),
+      jsonb_build_object(
+        'from_status', OLD.status::text,
+        'to_status', NEW.status::text,
+        'lifecycle_status', NEW.lifecycle_status::text
+      )
     );
   END IF;
   RETURN NEW;
@@ -323,7 +335,7 @@ $$;
 REVOKE ALL ON FUNCTION public.trg_notify_seller_events() FROM PUBLIC, anon, authenticated;
 DROP TRIGGER IF EXISTS trg_sellers_notify_events ON public.sellers;
 CREATE TRIGGER trg_sellers_notify_events
-  AFTER INSERT OR UPDATE OF status ON public.sellers
+  AFTER INSERT OR UPDATE OF status, lifecycle_status ON public.sellers
   FOR EACH ROW
   EXECUTE FUNCTION public.trg_notify_seller_events();
 
@@ -336,13 +348,16 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_seller_user_id UUID;
-  v_status TEXT := NEW.status::text;
+  v_approval TEXT := NEW.approval_status::text;
+  v_lifecycle TEXT := NEW.lifecycle_status::text;
 BEGIN
-  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
+  IF NEW.approval_status IS NOT DISTINCT FROM OLD.approval_status
+     AND NEW.lifecycle_status IS NOT DISTINCT FROM OLD.lifecycle_status THEN
     RETURN NEW;
   END IF;
 
-  IF v_status IN ('submitted', 'pending_review') THEN
+  IF NEW.lifecycle_status IS DISTINCT FROM OLD.lifecycle_status
+     AND v_lifecycle IN ('submitted', 'under_review') THEN
     PERFORM public.notify_active_admins(
       'admin.product_submitted',
       'product_review',
@@ -351,10 +366,13 @@ BEGIN
       'product',
       NEW.id,
       '/admin/products',
-      'product.submitted:' || NEW.id::text || ':' || v_status,
-      jsonb_build_object('status', v_status)
+      'product.submitted:' || NEW.id::text || ':' || v_lifecycle,
+      jsonb_build_object('lifecycle_status', v_lifecycle, 'approval_status', v_approval)
     );
-  ELSIF v_status IN ('approved', 'rejected', 'more_info', 'suspended') THEN
+  END IF;
+
+  IF (NEW.approval_status IS DISTINCT FROM OLD.approval_status AND v_approval IN ('approved', 'rejected', 'revoked'))
+     OR (NEW.lifecycle_status IS DISTINCT FROM OLD.lifecycle_status AND v_lifecycle IN ('published', 'paused', 'rejected', 'delisted', 'archived')) THEN
     SELECT s.user_id INTO v_seller_user_id FROM public.sellers s WHERE s.id = NEW.seller_id;
     IF v_seller_user_id IS NOT NULL THEN
       PERFORM public.emit_notification(
@@ -362,12 +380,12 @@ BEGIN
         'product.review_status_changed',
         'product_review',
         'Product review updated',
-        'Product "' || COALESCE(NEW.name, LEFT(NEW.id::text, 8)) || '" status changed to ' || replace(v_status, '_', ' ') || '.',
+        'Product "' || COALESCE(NEW.name, LEFT(NEW.id::text, 8)) || '" updated (approval: ' || replace(v_approval, '_', ' ') || ', lifecycle: ' || replace(v_lifecycle, '_', ' ') || ').',
         'product',
         NEW.id,
         '/seller/products',
-        'product.status:' || NEW.id::text || ':' || v_status,
-        jsonb_build_object('from_status', OLD.status::text, 'to_status', v_status)
+        'product.status:' || NEW.id::text || ':' || v_approval || ':' || v_lifecycle,
+        jsonb_build_object('approval_status', v_approval, 'lifecycle_status', v_lifecycle)
       );
     END IF;
   END IF;
@@ -378,7 +396,7 @@ $$;
 REVOKE ALL ON FUNCTION public.trg_notify_product_status() FROM PUBLIC, anon, authenticated;
 DROP TRIGGER IF EXISTS trg_products_notify_status ON public.products;
 CREATE TRIGGER trg_products_notify_status
-  AFTER UPDATE OF status ON public.products
+  AFTER UPDATE OF approval_status, lifecycle_status ON public.products
   FOR EACH ROW
   EXECUTE FUNCTION public.trg_notify_product_status();
 
@@ -397,7 +415,7 @@ BEGIN
     'Partner ' || COALESCE(NEW.partner_code, LEFT(NEW.id::text, 8)) || ' registered and awaits KYC review.',
     'delivery_partner',
     NEW.id,
-    '/admin/partners',
+    '/admin/delivery-partners',
     'partner.registered:' || NEW.id::text,
     jsonb_build_object('partner_code', NEW.partner_code, 'status', NEW.status::text)
   );
@@ -429,7 +447,7 @@ BEGIN
     LEFT(COALESCE(NEW.subject, 'Customer complaint received'), 160),
     'complaint',
     NEW.id,
-    '/admin/complaints',
+    '/admin/disputes',
     'complaint.admin:' || NEW.id::text,
     jsonb_build_object('category', NEW.category, 'priority', NEW.priority)
   );
@@ -477,7 +495,7 @@ BEGIN
     'Type: ' || replace(NEW.exception_type, '_', ' ') || ' (severity: ' || NEW.severity || ').',
     'reconciliation_exception',
     NEW.id,
-    '/admin/reconciliation',
+    '/admin/reports',
     'recon.exception:' || NEW.id::text,
     jsonb_build_object('exception_type', NEW.exception_type, 'severity', NEW.severity)
   );
