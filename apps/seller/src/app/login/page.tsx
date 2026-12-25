@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertTriangle, Lock, Mail } from 'lucide-react';
-import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
+import { createBrowserSupabaseClient, getCurrentUserRoles, hasAnyRole, isSupabaseConfigured } from '@plaz/api';
 import { loginSchema } from '@plaz/validation';
 
 export default function SellerLoginPage() {
@@ -30,12 +30,24 @@ export default function SellerLoginPage() {
     }
     setLoading(true);
     const { error: err } = await supabase.auth.signInWithPassword(parsed.data);
-    setLoading(false);
     if (err) {
+      setLoading(false);
       setError(err.message);
       return;
     }
+    const { data: roles, error: roleErr } = await getCurrentUserRoles(supabase);
+    const allowed =
+      !roleErr &&
+      hasAnyRole(roles ?? [], ['seller', 'super_admin', 'admin', 'ops_manager']);
+    if (!allowed) {
+      await supabase.auth.signOut();
+      setLoading(false);
+      setError('This account does not have seller portal access.');
+      return;
+    }
+    setLoading(false);
     router.push('/seller');
+    router.refresh();
   }
 
   return (

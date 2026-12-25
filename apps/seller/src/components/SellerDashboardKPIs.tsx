@@ -65,18 +65,18 @@ export function SellerDashboardKPIs() {
           supabase
             .from('seller_order_summary')
             .select('order_id', { count: 'exact', head: true })
-            .in('acceptance_status', ['pending', 'awaiting_customer']),
+            .in('fulfilment_status', ['pending', 'awaiting_customer']),
           supabase
             .from('seller_settlements')
-            .select('net_payable_inr, status')
+            .select('net_payout_inr, status')
             .eq('seller_id', seller.id)
-            .in('status', ['pending', 'on_hold', 'approved']),
+            .in('status', ['draft', 'pending_approval', 'on_hold', 'approved']),
         ]);
 
         if (!active) return;
 
         const pendingSettlement = (settlementsRes.data ?? []).reduce(
-          (sum, row) => sum + Number((row as { net_payable_inr?: number }).net_payable_inr ?? 0),
+          (sum, row) => sum + Number((row as { net_payout_inr?: number }).net_payout_inr ?? 0),
           0,
         );
 

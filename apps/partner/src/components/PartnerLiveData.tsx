@@ -118,7 +118,8 @@ export function PartnerLiveData({ mode }: Props) {
               <div>
                 <div className="font-medium text-white">{a.assignment_type} · {a.status}</div>
                 <div className="text-[11px] text-slate-400">
-                  Shipment: {a.shipment_id.slice(0, 8)} · OTP verified: {a.delivery_otp_verified ? 'Yes' : 'No'}
+                  Shipment: {a.shipment_id.slice(0, 8)} · Verified:{' '}
+                  {a.pod_verified ? 'POD' : a.delivery_otp_verified ? 'OTP' : 'No'}
                 </div>
               </div>
               <div className="font-semibold text-amber-200">₹{Number(a.partner_payout_inr).toFixed(2)}</div>

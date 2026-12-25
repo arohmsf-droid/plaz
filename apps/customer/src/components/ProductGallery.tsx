@@ -23,12 +23,9 @@ export function ProductGallery({ productId }: { productId: string }) {
       const supabase = createBrowserSupabaseClient();
       if (!supabase) return;
       const { data } = await supabase
-        .from('product_images')
+        .from('public_product_images')
         .select('id, published_bucket, published_path, alt_text, image_role, is_primary')
         .eq('product_id', productId)
-        .eq('review_status', 'approved')
-        .eq('scan_status', 'clean')
-        .not('published_path', 'is', null)
         .order('is_primary', { ascending: false })
         .order('sort_order', { ascending: true });
       const rows = (data ?? []) as ProductImg[];

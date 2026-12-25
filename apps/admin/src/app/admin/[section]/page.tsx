@@ -106,7 +106,6 @@ const TABLE_VIEWS: Record<
   settlements: {
     table: 'seller_settlements',
     columns: ['id', 'settlement_number', 'period_start', 'period_end', 'net_payout_inr', 'status'],
-    action: { column: 'status', approveValue: 'approved', rejectValue: 'on_hold' },
   },
   subscriptions: {
     table: 'subscription_plans',

@@ -231,10 +231,14 @@ export default function App() {
             const { data: userRes, error: userErr } = await deliverySupabase.auth.getUser();
             if (!userErr && userRes.user) {
               restoredUserId = userRes.user.id;
-            } else {
-              // Session expired or revoked on server — clear persisted session safely.
+            } else if (isAuthSessionExpiredError(userErr?.message)) {
+              // Session explicitly expired or revoked on server — clear persisted session safely.
               await deliverySupabase.auth.signOut();
               if (active) setSessionExpired(true);
+            } else {
+              // Offline / transient network failure during startup — preserve persisted session!
+              restoredUserId = sessionRes.session.user.id;
+              if (active) setDataError('Offline: restored saved session without server re-check.');
             }
           }
         } catch {
@@ -278,6 +282,12 @@ export default function App() {
       if (event === 'SIGNED_OUT' || (!session && event === 'TOKEN_REFRESHED')) {
         setSessionExpired(event === 'TOKEN_REFRESHED');
         setUserId(null);
+        setProfile(null);
+        setAssignments([]);
+        setShipments([]);
+        setAuthorisations([]);
+        setNotifications([]);
+        setIsAvailable(false);
         setOfflineQueue([]);
       }
     });
@@ -780,7 +790,11 @@ export default function App() {
           onReSignIn={() => void handleSignOut()}
         />
 
-        {isDeliverySupabaseConfigured && !userId && (
+        {!authHydrated && isDeliverySupabaseConfigured && (
+          <LoadingState label="Restoring saved session..." />
+        )}
+
+        {authHydrated && isDeliverySupabaseConfigured && !userId && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Delivery Partner Sign In</Text>
             <TextInput

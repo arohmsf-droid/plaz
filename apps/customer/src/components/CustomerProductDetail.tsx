@@ -46,13 +46,13 @@ export function CustomerProductDetail({ productId }: { productId: string }) {
     if (prod?.seller_id) {
       const [{ data: sellerRow }, batchRes] = await Promise.all([
         supabase
-          .from('sellers')
+          .from('public_seller_profiles')
           .select('id, status')
           .eq('id', prod.seller_id)
           .maybeSingle(),
         fetchAvailableProductBatches(supabase, prod.id),
       ]);
-      // Under sellers_anon_public_safe RLS, only active sellers are returned.
+      // Query public_seller_profiles view so both anon & authenticated customers can read active sellers.
       isSellerActive = Boolean(sellerRow && sellerRow.status === 'active');
       if (batchRes.data) {
         nextBatchSummary = summarizeBatchAvailability(batchRes.data);

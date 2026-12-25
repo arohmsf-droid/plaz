@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   BadgeCheck,
   Boxes,
@@ -10,6 +10,7 @@ import {
   FileUp,
   IndianRupee,
   LayoutDashboard,
+  LogOut,
   Menu,
   PackagePlus,
   Repeat,
@@ -17,6 +18,7 @@ import {
   Store,
   X,
 } from 'lucide-react';
+import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
 import { NotificationBell } from './NotificationBell';
 
 export const SELLER_NAV = [
@@ -37,7 +39,20 @@ export const SELLER_NAV = [
 
 export function SellerShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  async function handleSignOut() {
+    if (!isSupabaseConfigured()) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setSigningOut(true);
+    await supabase.auth.signOut();
+    setSigningOut(false);
+    router.push('/login');
+    router.refresh();
+  }
 
   return (
     <div className="flex min-h-screen">
@@ -131,9 +146,15 @@ export function SellerShell({ children }: { children: React.ReactNode }) {
           </span>
           <div className="flex items-center gap-2">
             <NotificationBell />
-            <span className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-200">
-              Seller App
-            </span>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              disabled={signingOut}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>{signingOut ? 'Signing out...' : 'Sign Out'}</span>
+            </button>
           </div>
         </header>
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">{children}</main>

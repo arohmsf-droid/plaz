@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Bike, CheckSquare, IndianRupee, QrCode, ShieldAlert, Warehouse } from 'lucide-react';
 import { NotificationBell } from '@/components/NotificationBell';
+import { PartnerSignOutButton } from '@/components/PartnerSignOutButton';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -43,8 +44,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Link href="/incidents" className="inline-flex items-center gap-1 hover:text-white">
                 <ShieldAlert className="h-3.5 w-3.5" /> Incidents
               </Link>
-              <NotificationBell />
             </nav>
+            <div className="flex items-center gap-2">
+              <NotificationBell />
+              <PartnerSignOutButton />
+            </div>
           </div>
         </header>
         <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6">{children}</main>

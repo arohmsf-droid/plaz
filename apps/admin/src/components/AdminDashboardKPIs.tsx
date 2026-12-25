@@ -47,7 +47,7 @@ export function AdminDashboardKPIs() {
             supabase
               .from('logistics_shipments')
               .select('id', { count: 'exact', head: true })
-              .not('status', 'in', '(delivered,cancelled,returned_to_seller)'),
+              .not('status', 'in', '(delivered,returned)'),
           ]);
 
         if (!active) return;

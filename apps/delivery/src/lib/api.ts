@@ -59,6 +59,7 @@ export async function fetchPartnerDashboardData(
     deliverySupabase
       .from('delivery_partners')
       .select('id,partner_code,vehicle_type,has_cold_box,status,is_available,home_hub_id')
+      .eq('user_id', userId)
       .maybeSingle(),
     deliverySupabase
       .from('delivery_assignments')
