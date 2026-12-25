@@ -16,6 +16,7 @@ import { ADMIN_NAV_GROUPS } from '@/lib/nav';
 import { DEV_PREVIEW_COOKIE } from '@/lib/auth-mode';
 import { cn } from '@/lib/cn';
 import { SidebarIcon } from './SidebarIcon';
+import { NotificationBell } from './NotificationBell';
 
 interface AdminShellProps {
   children: React.ReactNode;
@@ -209,6 +210,7 @@ export function AdminShell({ children, isPreviewMode, userEmail, userRoles = [] 
               </span>
             ) : (
               <>
+                <NotificationBell disabled={isPreviewMode} />
                 {userRoles[0] && (
                   <span
                     data-testid="admin-role-badge"

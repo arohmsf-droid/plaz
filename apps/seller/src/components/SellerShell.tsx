@@ -17,6 +17,7 @@ import {
   Store,
   X,
 } from 'lucide-react';
+import { NotificationBell } from './NotificationBell';
 
 export const SELLER_NAV = [
   { slug: 'dashboard', label: 'Dashboard', href: '/seller', icon: LayoutDashboard },
@@ -128,9 +129,12 @@ export function SellerShell({ children }: { children: React.ReactNode }) {
           <span className="text-xs text-slate-400">
             PLAZ Verified Seller Workspace • Hub-and-Spoke Fulfilment
           </span>
-          <span className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-200">
-            Seller App
-          </span>
+          <div className="flex items-center gap-2">
+            <NotificationBell />
+            <span className="rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-200">
+              Seller App
+            </span>
+          </div>
         </header>
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">{children}</main>
       </div>

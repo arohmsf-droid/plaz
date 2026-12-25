@@ -30,7 +30,20 @@ export async function partnerSetAvailabilityRpc(
   const { data, error } = await deliverySupabase.rpc('partner_set_availability', {
     p_is_available: isAvailable,
   });
-  if (error) return { data: null, error: error.message };
+  if (error) {
+    if (
+      error.code === 'PGRST202' ||
+      error.code === '42883' ||
+      /could not find the function.*partner_set_availability|does not exist/i.test(error.message)
+    ) {
+      return {
+        data: null,
+        error:
+          'Availability updates are temporarily unavailable until partner security migration 00043 is applied to this environment.',
+      };
+    }
+    return { data: null, error: error.message };
+  }
   return {
     data: data as { ok: boolean; partner_id: string; status: string; is_available: boolean },
     error: null,
@@ -45,7 +58,7 @@ export async function fetchPartnerDashboardData(
   const [pRes, aRes, sRes, hRes, nRes] = await Promise.all([
     deliverySupabase
       .from('delivery_partners')
-      .select('id,partner_code,vehicle_type,has_cold_box,status,is_available,home_hub_id,review_note')
+      .select('id,partner_code,vehicle_type,has_cold_box,status,is_available,home_hub_id')
       .maybeSingle(),
     deliverySupabase
       .from('delivery_assignments')
@@ -194,4 +207,31 @@ export async function markNotificationRead(notificationId: string): Promise<ApiR
     .eq('id', notificationId);
   if (error) return { data: null, error: error.message };
   return { data: null, error: null };
+}
+
+/**
+ * Marks all unread notifications belonging to the authenticated partner as read.
+ * Uses migration 00045 RPC when present; falls back safely to updating ONLY
+ * `read_at` under RLS policy `notifications_mark_read` + 00014 column guard.
+ */
+export async function markAllNotificationsReadMobile(userId: string): Promise<ApiResult<number>> {
+  if (!deliverySupabase) return { data: null, error: 'Supabase client is not configured.' };
+  const { data: rpcData, error: rpcErr } = await deliverySupabase.rpc('mark_all_notifications_read');
+  if (!rpcErr && rpcData && typeof rpcData === 'object') {
+    return { data: Number((rpcData as { updated_count?: number }).updated_count ?? 0), error: null };
+  }
+  const missingRpc =
+    rpcErr &&
+    (rpcErr.code === 'PGRST202' ||
+      rpcErr.code === '42883' ||
+      /could not find the function.*mark_all_notifications_read|does not exist/i.test(rpcErr.message));
+  if (!missingRpc && rpcErr) return { data: null, error: rpcErr.message };
+
+  const { error: updErr, count } = await deliverySupabase
+    .from('notifications')
+    .update({ read_at: new Date().toISOString() }, { count: 'exact' })
+    .eq('user_id', userId)
+    .is('read_at', null);
+  if (updErr) return { data: null, error: updErr.message };
+  return { data: count ?? 0, error: null };
 }

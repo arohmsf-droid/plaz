@@ -17,6 +17,7 @@ import { deliverySupabase, isDeliverySupabaseConfigured } from './src/lib/supaba
 import { generateUuidV4, uploadDeliveryEvidence } from './src/lib/media';
 import {
   fetchPartnerDashboardData,
+  markAllNotificationsReadMobile,
   markNotificationRead,
   partnerSetAvailabilityRpc,
   submitDeliveryPodRpc,
@@ -838,28 +839,67 @@ export default function App() {
             <Text style={styles.bodyText}>
               Network: {isOnline ? 'Connected' : 'Offline'} · Recorded payouts: {formatInr(completedPayout)}
             </Text>
-            {notifications.length > 0 && (
-              <View style={styles.sectionGap}>
-                <Text style={styles.subHeading}>Recent Notifications</Text>
-                {notifications.slice(0, 5).map((n) => (
+            <View style={styles.sectionGap}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={styles.subHeading}>
+                  Notification Centre ({unreadNotifications} unread)
+                </Text>
+                {unreadNotifications > 0 && (
                   <TouchableOpacity
-                    key={n.id}
-                    style={[styles.notifCard, !n.read_at && styles.notifUnread]}
+                    style={styles.outlineBtnSmall}
                     onPress={() => {
-                      if (!n.read_at) {
-                        void markNotificationRead(n.id).then(() => {
-                          if (userId) void loadDashboard(userId, true);
-                        });
-                      }
+                      void markAllNotificationsReadMobile(userId).then((r) => {
+                        if (r.error) setDataError(r.error);
+                        else {
+                          setActionMessage('All notifications marked read.');
+                          void loadDashboard(userId, true);
+                        }
+                      });
                     }}
                   >
-                    <Text style={styles.notifTitle}>{n.title}</Text>
-                    <Text style={styles.bodyText}>{n.body}</Text>
-                    <Text style={styles.metaText}>{formatShortDate(n.created_at)}</Text>
+                    <Text style={styles.outlineBtnText}>Mark all read</Text>
                   </TouchableOpacity>
-                ))}
+                )}
               </View>
-            )}
+              {notifications.length === 0 ? (
+                <Text style={styles.metaText}>No notifications yet. Pull down to refresh.</Text>
+              ) : (
+                notifications.slice(0, 20).map((n) => {
+                  const text = `${n.title} ${n.body}`.toLowerCase();
+                  const targetTab: DeliveryTab | null = /kyc|account|status|suspended|approved|rejected/.test(text)
+                    ? 'profile'
+                    : /pod|out for delivery|delivered/.test(text)
+                      ? 'pod'
+                      : /hub|transfer|scan/.test(text)
+                        ? 'hubs'
+                        : /assignment|pickup|shipment|exception/.test(text)
+                          ? 'pickups'
+                          : null;
+                  return (
+                    <TouchableOpacity
+                      key={n.id}
+                      style={[styles.notifCard, !n.read_at && styles.notifUnread]}
+                      onPress={() => {
+                        if (!n.read_at) {
+                          void markNotificationRead(n.id).then(() => {
+                            if (userId) void loadDashboard(userId, true);
+                          });
+                        }
+                        if (targetTab) setTab(targetTab);
+                      }}
+                    >
+                      <Text style={styles.notifTitle}>
+                        {n.read_at ? '' : '● '}{n.title}
+                      </Text>
+                      <Text style={styles.bodyText}>{n.body}</Text>
+                      <Text style={styles.metaText}>
+                        {formatShortDate(n.created_at)}{targetTab ? ` · Tap to open ${humanizeStatus(targetTab)}` : ''}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+            </View>
           </View>
         )}
 

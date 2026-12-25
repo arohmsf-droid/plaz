@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { LogOut, User } from 'lucide-react';
 import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
+import { NotificationBell } from './NotificationBell';
 
 export function CustomerAuthNav() {
   const router = useRouter();
@@ -79,6 +80,7 @@ export function CustomerAuthNav() {
 
   return (
     <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+      <NotificationBell />
       <Link
         href="/orders"
         title={email}

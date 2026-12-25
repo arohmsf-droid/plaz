@@ -15,3 +15,4 @@ export * from './pod';
 export * from './hub-serviceability';
 export * from './inventory-batches';
 export * from './partner-kyc';
+export * from './notifications';

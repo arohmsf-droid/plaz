@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Bike, CheckSquare, IndianRupee, QrCode, ShieldAlert, Warehouse } from 'lucide-react';
+import { NotificationBell } from '@/components/NotificationBell';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -42,6 +43,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Link href="/incidents" className="inline-flex items-center gap-1 hover:text-white">
                 <ShieldAlert className="h-3.5 w-3.5" /> Incidents
               </Link>
+              <NotificationBell />
             </nav>
           </div>
         </header>
