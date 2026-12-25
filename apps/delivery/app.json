@@ -31,6 +31,12 @@
     },
     "plugins": [
       [
+        "expo-secure-store",
+        {
+          "configureAndroidBackup": false
+        }
+      ],
+      [
         "expo-camera",
         {
           "cameraPermission": "Allow PLAZ Delivery to access the camera to scan shipment labels and capture Proof of Delivery photos."

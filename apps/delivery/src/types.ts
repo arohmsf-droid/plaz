@@ -122,13 +122,24 @@ export interface EvidenceUploadResult {
   message: string;
 }
 
+export type OfflineActionStatus = 'queued' | 'needs_reconciliation' | 'expired' | 'quarantined';
+
 export interface OfflineActionItem {
   id: string;
+  schemaVersion: number;
   kind: 'assignment_status' | 'shipment_status';
   targetId: string;
   expectedFromStatus: string;
   nextStatus: string;
   hubId?: string;
   note?: string;
+  idempotencyKey: string;
+  userId?: string;
+  partnerId?: string;
   queuedAt: string;
+  expiresAt: string;
+  attempts: number;
+  lastAttemptAt?: string;
+  lastError?: string;
+  status: OfflineActionStatus;
 }

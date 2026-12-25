@@ -28,6 +28,13 @@ import {
   getDeviceConnectivity,
 } from './src/lib/native';
 import {
+  buildOfflineActionItem,
+  isEligibleForRetry,
+  isTransientRetryableError,
+  offlineQueueStorage,
+  partitionQueueForPartner,
+} from './src/lib/offlineQueueStorage';
+import {
   canSafelyRetryOfflineAction,
   canSubmitDropAndGoPod,
   formatInr,
@@ -83,6 +90,8 @@ const TABS: Array<{ key: DeliveryTab; label: string }> = [
 export default function App() {
   const [tab, setTab] = useState<DeliveryTab>('home');
   const [userId, setUserId] = useState<string | null>(null);
+  const [authHydrated, setAuthHydrated] = useState(false);
+  const [queueHydrated, setQueueHydrated] = useState(false);
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
@@ -102,6 +111,7 @@ export default function App() {
   const [authorisations, setAuthorisations] = useState<DeliveryAuthorisationRow[]>([]);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [offlineQueue, setOfflineQueue] = useState<OfflineActionItem[]>([]);
+  const [storedQueueAll, setStoredQueueAll] = useState<OfflineActionItem[]>([]);
 
   // Hub scan state
   const [scannerVisible, setScannerVisible] = useState(false);
@@ -195,22 +205,93 @@ export default function App() {
     return () => clearInterval(timer);
   }, [refreshConnectivity]);
 
+  const persistQueueAll = useCallback(async (nextAll: OfflineActionItem[]) => {
+    setStoredQueueAll(nextAll);
+    const writeRes = await offlineQueueStorage.save(nextAll);
+    if (!writeRes.ok) {
+      setDataError(`Offline queue persistence error: ${writeRes.error ?? 'write failed'}`);
+    }
+    return writeRes.ok;
+  }, []);
+
+  // Step 1 & 2 startup sequence: restore SecureStore auth FIRST, then hydrate AsyncStorage queue.
   useEffect(() => {
-    if (!deliverySupabase) return;
-    void deliverySupabase.auth.getUser().then(({ data }) => {
-      if (data.user) {
-        setUserId(data.user.id);
-        void loadDashboard(data.user.id);
+    let active = true;
+    async function hydrateStartup() {
+      let restoredUserId: string | null = null;
+      if (deliverySupabase) {
+        try {
+          const { data: sessionRes, error: sessionErr } = await deliverySupabase.auth.getSession();
+          if (!sessionErr && sessionRes.session?.user) {
+            const { data: userRes, error: userErr } = await deliverySupabase.auth.getUser();
+            if (!userErr && userRes.user) {
+              restoredUserId = userRes.user.id;
+            } else {
+              // Session expired or revoked on server — clear persisted session safely.
+              await deliverySupabase.auth.signOut();
+              if (active) setSessionExpired(true);
+            }
+          }
+        } catch {
+          if (active) setDataError('Unable to restore saved session. Sign in again.');
+        }
       }
-    });
+      if (!active) return;
+      setUserId(restoredUserId);
+      setAuthHydrated(true);
+
+      const loaded = await offlineQueueStorage.load();
+      if (!active) return;
+      if (!loaded.ok) {
+        setDataError(loaded.error ?? 'Offline queue storage could not be loaded.');
+        setStoredQueueAll([]);
+      } else {
+        setStoredQueueAll(loaded.items);
+        if (loaded.migrated || loaded.rejectedCount > 0) {
+          await offlineQueueStorage.save(loaded.items);
+        }
+        if (loaded.rejectedCount > 0) {
+          setActionMessage(
+            `Skipped ${loaded.rejectedCount} invalid or duplicate queued offline record(s).`,
+          );
+        }
+      }
+      setQueueHydrated(true);
+
+      if (restoredUserId) {
+        void loadDashboard(restoredUserId);
+      }
+    }
+    void hydrateStartup();
+
+    if (!deliverySupabase) {
+      return () => {
+        active = false;
+      };
+    }
     const { data: sub } = deliverySupabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT' || (!session && event === 'TOKEN_REFRESHED')) {
         setSessionExpired(event === 'TOKEN_REFRESHED');
         setUserId(null);
+        setOfflineQueue([]);
       }
     });
-    return () => sub.subscription.unsubscribe();
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
   }, [loadDashboard]);
+
+  // Partition hydrated queue records strictly by authenticated (userId, partnerId).
+  useEffect(() => {
+    if (!authHydrated || !queueHydrated) return;
+    if (!userId || !profile?.id) {
+      setOfflineQueue([]);
+      return;
+    }
+    const { owned } = partitionQueueForPartner(storedQueueAll, userId, profile.id);
+    setOfflineQueue(owned);
+  }, [authHydrated, queueHydrated, userId, profile?.id, storedQueueAll]);
 
   async function withActionLock(key: string, fn: () => Promise<void>) {
     if (inFlightRef.current.has(key)) return;
@@ -262,6 +343,7 @@ export default function App() {
 
   async function handleSignOut() {
     if (!deliverySupabase) return;
+    const retainedCount = storedQueueAll.length;
     await deliverySupabase.auth.signOut();
     setUserId(null);
     setProfile(null);
@@ -270,9 +352,14 @@ export default function App() {
     setAuthorisations([]);
     setNotifications([]);
     setIsAvailable(false);
+    // Clear in-memory view only; do NOT silently drop or replay owner-tagged persisted queue records.
     setOfflineQueue([]);
     setSessionExpired(false);
-    setActionMessage(null);
+    setActionMessage(
+      retainedCount > 0
+        ? `Signed out. ${retainedCount} queued record(s) remain safely bound to their original owner and will not replay until that partner signs in.`
+        : null,
+    );
     setPodMessage(null);
     setPodPhotoUri(null);
     setPodEvidenceId('');
@@ -303,28 +390,41 @@ export default function App() {
     });
   }
 
+  async function queueOfflineAssignmentAction(
+    assignment: AssignmentRow,
+    nextStatus: 'accepted' | 'picked_up' | 'in_transit' | 'failed',
+  ) {
+    if (!userId || !profile?.id) return;
+    const candidate = buildOfflineActionItem({
+      id: `${assignment.id}-${Date.now()}`,
+      kind: 'assignment_status',
+      targetId: assignment.id,
+      expectedFromStatus: assignment.status,
+      nextStatus,
+      userId,
+      partnerId: profile.id,
+    });
+    if (storedQueueAll.some((item) => item.idempotencyKey === candidate.idempotencyKey)) {
+      setActionMessage('This offline update is already queued (duplicate prevented).');
+      return;
+    }
+    const ok = await persistQueueAll([...storedQueueAll, candidate]);
+    if (ok) {
+      setActionMessage('Offline: saved assignment update locally for safe server-verified retry.');
+    }
+  }
+
   async function handleAssignmentTransition(
     assignment: AssignmentRow,
     nextStatus: 'accepted' | 'picked_up' | 'in_transit' | 'failed',
   ) {
-    if (!userId || !activePartner) return;
+    if (!authHydrated || !queueHydrated || !userId || !profile?.id || !activePartner) return;
     await withActionLock(`assign:${assignment.id}`, async () => {
       setDataError(null);
       setActionMessage(null);
       const online = await refreshConnectivity();
       if (!online) {
-        setOfflineQueue((prev) => [
-          ...prev,
-          {
-            id: `${assignment.id}-${Date.now()}`,
-            kind: 'assignment_status',
-            targetId: assignment.id,
-            expectedFromStatus: assignment.status,
-            nextStatus,
-            queuedAt: new Date().toISOString(),
-          },
-        ]);
-        setActionMessage('Offline: queued assignment update for safe retry when back online.');
+        await queueOfflineAssignmentAction(assignment, nextStatus);
         return;
       }
       const res = await transitionAssignmentStatusRpc(assignment.id, nextStatus);
@@ -336,17 +436,7 @@ export default function App() {
         }
         setDataError(res.error);
         if (isNetworkErrorMessage(res.error)) {
-          setOfflineQueue((prev) => [
-            ...prev,
-            {
-              id: `${assignment.id}-${Date.now()}`,
-              kind: 'assignment_status',
-              targetId: assignment.id,
-              expectedFromStatus: assignment.status,
-              nextStatus,
-              queuedAt: new Date().toISOString(),
-            },
-          ]);
+          await queueOfflineAssignmentAction(assignment, nextStatus);
         }
         return;
       }
@@ -399,7 +489,11 @@ export default function App() {
   }
 
   async function handleSafeRetryOfflineQueue() {
-    if (!userId || offlineQueue.length === 0) return;
+    if (!authHydrated || !queueHydrated) {
+      setDataError('Waiting for session and offline queue hydration before retry.');
+      return;
+    }
+    if (!userId || !profile?.id || !activePartner || offlineQueue.length === 0) return;
     const online = await refreshConnectivity();
     if (!online) {
       setDataError('Still offline — cannot verify server state before retrying.');
@@ -411,17 +505,44 @@ export default function App() {
       setDataError(fresh.error ?? 'Could not fetch authoritative server state.');
       return;
     }
+    if (!fresh.data.profile || fresh.data.profile.id !== profile.id || !isPartnerActive(fresh.data.profile.status)) {
+      setDataError('Partner status or identity changed — offline replay blocked.');
+      return;
+    }
     const serverAssignments = fresh.data.assignments;
     const serverShipments = fresh.data.shipments;
-    const remaining: OfflineActionItem[] = [];
-    for (const item of offlineQueue) {
+    const { owned, quarantined } = partitionQueueForPartner(storedQueueAll, userId, profile.id);
+    const nextOwned: OfflineActionItem[] = [];
+    for (const item of owned) {
+      const eligibility = isEligibleForRetry(item);
+      if (!eligibility.eligible) {
+        if (item.status === 'queued') {
+          nextOwned.push({ ...item, lastError: eligibility.reason });
+        } else {
+          nextOwned.push(item);
+        }
+        continue;
+      }
       const current =
         item.kind === 'assignment_status'
           ? serverAssignments.find((a) => a.id === item.targetId)?.status
           : serverShipments.find((s) => s.id === item.targetId)?.status;
-      const check = canSafelyRetryOfflineAction(item, current);
+      const check = canSafelyRetryOfflineAction(item, current, {
+        authUserId: userId,
+        authPartnerId: profile.id,
+        partnerStatus: fresh.data.profile.status,
+      });
       if (!check.allowed) {
         setActionMessage(check.reason ?? 'Skipped stale queued action.');
+        if (current === item.nextStatus) {
+          // Already applied on server — safe to drop.
+          continue;
+        }
+        nextOwned.push({
+          ...item,
+          status: 'needs_reconciliation',
+          lastError: check.reason,
+        });
         continue;
       }
       if (item.kind === 'assignment_status') {
@@ -430,10 +551,24 @@ export default function App() {
           item.nextStatus as 'accepted' | 'picked_up' | 'in_transit' | 'failed',
           item.note,
         );
-        if (res.error) remaining.push(item);
+        if (res.error) {
+          if (isAuthSessionExpiredError(res.error)) {
+            setSessionExpired(true);
+            nextOwned.push({ ...item, lastError: 'Session expired before retry.' });
+            continue;
+          }
+          const transient = isTransientRetryableError(res.error);
+          nextOwned.push({
+            ...item,
+            attempts: item.attempts + 1,
+            lastAttemptAt: new Date().toISOString(),
+            lastError: res.error,
+            status: transient ? 'queued' : 'needs_reconciliation',
+          });
+        }
       }
     }
-    setOfflineQueue(remaining);
+    await persistQueueAll([...quarantined, ...nextOwned]);
     await loadDashboard(userId, true);
   }
 

@@ -311,7 +311,35 @@ export function validateExceptionReport(input: {
 export function canSafelyRetryOfflineAction(
   item: OfflineActionItem,
   serverCurrentStatus: string | null | undefined,
+  options?: {
+    authUserId?: string | null;
+    authPartnerId?: string | null;
+    partnerStatus?: PartnerAccountStatus | string | null;
+    nowMs?: number;
+  },
 ): { allowed: boolean; reason?: string } {
+  const nowMs = options?.nowMs ?? Date.now();
+  if (item.status && item.status !== 'queued') {
+    return { allowed: false, reason: `Action is ${item.status} — not eligible for automatic replay.` };
+  }
+  if (item.expiresAt) {
+    const expMs = new Date(item.expiresAt).getTime();
+    if (Number.isNaN(expMs) || nowMs > expMs) {
+      return { allowed: false, reason: 'Queued action has expired — discard safely.' };
+    }
+  }
+  if (typeof item.attempts === 'number' && item.attempts >= 5) {
+    return { allowed: false, reason: 'Max retry attempts reached — requires manual reconciliation.' };
+  }
+  if (options?.partnerStatus && !isPartnerActive(options.partnerStatus)) {
+    return { allowed: false, reason: 'Partner account is not active — retry blocked.' };
+  }
+  if (options?.authUserId && item.userId && item.userId !== options.authUserId) {
+    return { allowed: false, reason: 'Queued action belongs to a different user — quarantined.' };
+  }
+  if (options?.authPartnerId && item.partnerId && item.partnerId !== options.authPartnerId) {
+    return { allowed: false, reason: 'Queued action belongs to a different partner — quarantined.' };
+  }
   if (!serverCurrentStatus) {
     return { allowed: false, reason: 'Cannot verify current server status before retry.' };
   }
