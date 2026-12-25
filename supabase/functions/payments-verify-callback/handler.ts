@@ -156,6 +156,12 @@ export async function handleVerifyPaymentCallback(
     p_actor_user_id: user.id,
   });
   if (capErr) return json({ error: capErr.message }, 409);
+  if (capData && typeof capData === 'object' && (capData as { ok?: boolean }).ok === false) {
+    return json(
+      { error: (capData as { error?: string }).error ?? 'Payment capture rejected by server.' },
+      409,
+    );
+  }
 
   return json(
     {

@@ -90,6 +90,7 @@ export interface CustomerPaymentSummary {
   currency: string;
   status: string;
   captured_at: string | null;
+  expires_at?: string | null;
   created_at: string;
 }
 
@@ -148,6 +149,7 @@ export interface PartnerAssignmentRow {
   status: string;
   partner_payout_inr: number;
   delivery_otp_verified: boolean;
+  pod_verified?: boolean;
   completed_at: string | null;
   created_at: string;
 }
@@ -310,7 +312,7 @@ export async function fetchCustomerOrdersBundle(supabase: SupabaseClient): Promi
       .limit(50),
     supabase
       .from('customer_payments_view')
-      .select('id,order_id,gateway_name,payment_method,amount_inr,currency,status,captured_at,created_at')
+      .select('id,order_id,gateway_name,payment_method,amount_inr,currency,status,captured_at,expires_at,created_at')
       .order('created_at', { ascending: false })
       .limit(50),
   ]);
@@ -558,7 +560,7 @@ export async function fetchPartnerAssignments(
 ): Promise<ApiResult<PartnerAssignmentRow[]>> {
   let q = supabase
     .from('delivery_assignments')
-    .select('id,shipment_id,assignment_type,status,partner_payout_inr,delivery_otp_verified,completed_at,created_at')
+    .select('id,shipment_id,assignment_type,status,partner_payout_inr,delivery_otp_verified,pod_verified,completed_at,created_at')
     .order('created_at', { ascending: false })
     .limit(50);
   if (assignmentType) q = q.eq('assignment_type', assignmentType);

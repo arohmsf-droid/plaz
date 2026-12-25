@@ -61,7 +61,7 @@ export interface PublicProductRow {
   id: string;
   seller_id: string;
   category_id: string;
-  sku: string;
+  sku?: string;
   name: string;
   slug: string;
   short_description: string | null;
@@ -82,6 +82,7 @@ export interface PublicProductRow {
   storage_instructions: string | null;
   has_verified_organic_evidence: boolean;
   approval_status: string;
+  lifecycle_status?: string;
   is_active: boolean;
 }
 
@@ -102,10 +103,10 @@ export function slugifyProductName(name: string, sku: string): string {
 }
 
 const PUBLIC_PRODUCT_COLS =
-  'id,seller_id,category_id,sku,name,slug,short_description,description,unit_label,net_weight_kg,base_price_inr,mrp_inr,tax_rate_percent,shelf_life_days,requires_cold_chain,is_subscription_eligible,is_preorder_eligible,is_batch_order_eligible,origin_region,ingredients,allergens,storage_instructions,has_verified_organic_evidence,approval_status,is_active';
+  'id,seller_id,category_id,name,slug,short_description,description,unit_label,net_weight_kg,base_price_inr,mrp_inr,tax_rate_percent,shelf_life_days,requires_cold_chain,is_subscription_eligible,is_preorder_eligible,is_batch_order_eligible,origin_region,ingredients,allergens,storage_instructions,has_verified_organic_evidence,approval_status,lifecycle_status,is_active';
 
 const SELLER_PRODUCT_COLS =
-  `${PUBLIC_PRODUCT_COLS},lifecycle_status,requires_rereview,material_change_note,approved_at,created_at,updated_at`;
+  `${PUBLIC_PRODUCT_COLS},sku,requires_rereview,material_change_note,approved_at,created_at,updated_at`;
 
 async function resolveCurrentSellerId(supabase: SupabaseClient): Promise<ApiResult<string>> {
   const { data: userData, error: userErr } = await supabase.auth.getUser();

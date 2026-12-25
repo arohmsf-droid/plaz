@@ -39,7 +39,7 @@ export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> 
 const ROLE_ALLOWED_LINK_PREFIXES: Record<NotificationAppRole, string[]> = {
   admin: ['/admin'],
   seller: ['/seller'],
-  customer: ['/orders', '/products', '/cart', '/profile'],
+  customer: ['/orders', '/products', '/cart'],
   partner: ['/', '/scan', '/hubs', '/pod', '/earnings', '/incidents'],
   delivery: ['home', 'pickups', 'hubs', 'pod', 'history', 'profile'],
 };

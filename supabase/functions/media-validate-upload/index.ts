@@ -40,11 +40,13 @@ Deno.serve(async (req) => {
   const { data: { user } } = await userClient.auth.getUser();
   if (!user) return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: corsHeaders });
 
-  const { bucket, path, expectedMime } = (await req.json()) as {
-    bucket?: string;
-    path?: string;
-    expectedMime?: string;
-  };
+  let body: { bucket?: string; path?: string; expectedMime?: string };
+  try {
+    body = (await req.json()) as { bucket?: string; path?: string; expectedMime?: string };
+  } catch {
+    return new Response(JSON.stringify({ error: 'Invalid JSON request body.' }), { status: 400, headers: corsHeaders });
+  }
+  const { bucket, path, expectedMime } = body;
   const safePathRegex =
     /^[0-9a-fA-F-]+\/(?:[a-z0-9_]+\/)*[0-9a-fA-F-]+\.(jpg|jpeg|png|webp|pdf)$/;
   if (

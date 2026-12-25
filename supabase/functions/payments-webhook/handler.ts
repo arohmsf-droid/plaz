@@ -148,7 +148,12 @@ export async function handlePaymentsWebhook(
       error_message: errorMessage ?? null,
       processed_at: status === 'failed' ? null : new Date().toISOString(),
     });
-    const r = q.eq('gateway_event_id', normalized.eventId);
+    let r = q.eq('gateway_event_id', normalized.eventId);
+    if (r && typeof (r as { eq?: unknown }).eq === 'function') {
+      r = (r as { eq: (c: string, v: unknown) => typeof r })
+        .eq('gateway_name', gatewayName)
+        .eq('gateway_account_id', gatewayAccountId);
+    }
     if (status === 'failed' && r && typeof (r as { in?: unknown }).in === 'function') {
       await (r as { in: (c: string, v: unknown[]) => Promise<unknown> }).in('processing_status', [
         'received',
