@@ -97,14 +97,59 @@ export async function registerDeliveryPartner(
   };
 }
 
+/**
+ * Manages per-logical-action idempotency keys in memory without exposing PII.
+ * - Retrying an identical failed/timed-out request reuses the same key.
+ * - Changing action, target, note, or hub produces a new key.
+ * - Clearing after a confirmed server response ensures future deliberate
+ *   reviews receive a fresh key.
+ */
+export function createIdempotencyKeyManager(
+  generate: () => string = () => crypto.randomUUID(),
+) {
+  const inFlight = new Map<string, string>();
+  return {
+    getOrCreate(signature: string): string {
+      const existing = inFlight.get(signature);
+      if (existing) return existing;
+      const next = generate();
+      inFlight.set(signature, next);
+      return next;
+    },
+    complete(signature: string): void {
+      inFlight.delete(signature);
+    },
+  };
+}
+
+export function validateIdempotencyKeyInput(
+  raw: string | undefined,
+): { ok: true; key: string | undefined } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, key: undefined };
+  if (raw.trim().length === 0) {
+    return { ok: false, error: 'Idempotency key must not be empty or whitespace-only.' };
+  }
+  if (raw !== raw.trim() || /^\s|\s$/.test(raw) || /[\x00-\x1F\x7F]/.test(raw)) {
+    return {
+      ok: false,
+      error: 'Idempotency key must not contain leading/trailing whitespace or control characters.',
+    };
+  }
+  if (raw.length < 8 || raw.length > 128) {
+    return { ok: false, error: 'Idempotency key must be between 8 and 128 characters.' };
+  }
+  return { ok: true, key: raw };
+}
+
 export async function reviewPartnerDocument(
   supabase: SupabaseClient,
   input: {
     documentId: string;
     action: 'approve' | 'reject' | 'more_info';
     note?: string;
+    idempotencyKey?: string;
   },
-): Promise<ApiResult<{ ok: boolean; document_id: string; status: string; scan_status: string }>> {
+): Promise<ApiResult<{ ok: boolean; document_id: string; status: string; scan_status: string; replayed?: boolean }>> {
   const trimmed = (input.note ?? '').trim();
   if ((input.action === 'reject' || input.action === 'more_info') && trimmed.length < 5) {
     return {
@@ -112,14 +157,22 @@ export async function reviewPartnerDocument(
       error: `Review note (min 5 characters) is mandatory for ${input.action}.`,
     };
   }
-  const { data, error } = await supabase.rpc('review_partner_document', {
+  const keyCheck = validateIdempotencyKeyInput(input.idempotencyKey);
+  if (!keyCheck.ok) {
+    return { data: null, error: keyCheck.error };
+  }
+  const params: Record<string, unknown> = {
     p_document_id: input.documentId,
     p_action: input.action,
     p_note: trimmed || null,
-  });
+  };
+  if (keyCheck.key !== undefined) {
+    params.p_idempotency_key = keyCheck.key;
+  }
+  const { data, error } = await supabase.rpc('review_partner_document', params);
   if (error) return { data: null, error: error.message };
   return {
-    data: data as { ok: boolean; document_id: string; status: string; scan_status: string },
+    data: data as { ok: boolean; document_id: string; status: string; scan_status: string; replayed?: boolean },
     error: null,
   };
 }

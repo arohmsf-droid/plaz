@@ -355,3 +355,164 @@ export async function fetchPublicProductById(
   if (error) return { data: null, error: error.message };
   return { data: (data as PublicProductRow | null) ?? null, error: null };
 }
+
+export interface PublicProductFilters {
+  query?: string;
+  categoryId?: string;
+  categorySlug?: string;
+  sellerId?: string;
+  minPrice?: number | null;
+  maxPrice?: number | null;
+  coldChainOnly?: boolean;
+  availableOnly?: boolean;
+}
+
+/** Pure filter helper ensuring only approved & active products are ever returned. */
+export function filterPublicProducts(
+  products: readonly PublicProductRow[],
+  filters: PublicProductFilters,
+): PublicProductRow[] {
+  const q = (filters.query ?? '').trim().toLowerCase();
+  const minP =
+    filters.minPrice != null && Number.isFinite(filters.minPrice) ? filters.minPrice : null;
+  const maxP =
+    filters.maxPrice != null && Number.isFinite(filters.maxPrice) ? filters.maxPrice : null;
+
+  return products.filter((p) => {
+    if (p.approval_status !== 'approved' || !p.is_active) return false;
+    if (filters.availableOnly && p.lifecycle_status && p.lifecycle_status !== 'published') {
+      return false;
+    }
+    if (filters.categoryId && p.category_id !== filters.categoryId) return false;
+    if (filters.sellerId && p.seller_id !== filters.sellerId) return false;
+    if (filters.coldChainOnly && !p.requires_cold_chain) return false;
+    if (minP !== null && Number(p.base_price_inr) < minP) return false;
+    if (maxP !== null && Number(p.base_price_inr) > maxP) return false;
+    if (q) {
+      const hay = `${p.name} ${p.short_description ?? ''} ${p.description ?? ''} ${p.origin_region ?? ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+export async function searchPublicProducts(
+  supabase: SupabaseClient,
+  filters: PublicProductFilters = {},
+): Promise<ApiResult<PublicProductRow[]>> {
+  let categoryId = filters.categoryId;
+  if (!categoryId && filters.categorySlug) {
+    const { data: cat, error: catErr } = await supabase
+      .from('product_categories')
+      .select('id')
+      .eq('slug', filters.categorySlug)
+      .eq('is_active', true)
+      .maybeSingle();
+    if (catErr) return { data: null, error: catErr.message };
+    if (!cat?.id) return { data: [], error: null };
+    categoryId = cat.id as string;
+  }
+
+  let query = supabase
+    .from('products')
+    .select(PUBLIC_PRODUCT_COLS)
+    .eq('approval_status', 'approved')
+    .eq('is_active', true);
+
+  if (categoryId) query = query.eq('category_id', categoryId);
+  if (filters.sellerId) query = query.eq('seller_id', filters.sellerId);
+  if (filters.coldChainOnly) query = query.eq('requires_cold_chain', true);
+  if (filters.minPrice != null && Number.isFinite(filters.minPrice)) {
+    query = query.gte('base_price_inr', filters.minPrice);
+  }
+  if (filters.maxPrice != null && Number.isFinite(filters.maxPrice)) {
+    query = query.lte('base_price_inr', filters.maxPrice);
+  }
+
+  const cleanKeyword = (filters.query ?? '').trim().replace(/[,%()]/g, ' ').trim();
+  if (cleanKeyword) {
+    query = query.or(`name.ilike.%${cleanKeyword}%,short_description.ilike.%${cleanKeyword}%`);
+  }
+
+  const { data, error } = await query.order('name', { ascending: true }).limit(100);
+  if (error) return { data: null, error: error.message };
+  return {
+    data: filterPublicProducts((data ?? []) as PublicProductRow[], {
+      ...filters,
+      categoryId,
+      query: undefined, // already filtered server-side (and keyword sanitized)
+    }),
+    error: null,
+  };
+}
+
+export async function fetchPublicProductsBySellerId(
+  supabase: SupabaseClient,
+  sellerId: string,
+): Promise<ApiResult<PublicProductRow[]>> {
+  return searchPublicProducts(supabase, { sellerId, availableOnly: true });
+}
+
+export interface SellerEditableProfileInput {
+  businessPhone: string;
+  businessEmail: string;
+  addressLine1: string;
+  city: string;
+  state: string;
+  postalCode: string;
+}
+
+export function validateSellerEditableProfileInput(input: SellerEditableProfileInput): string | null {
+  if (!input.businessEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.businessEmail.trim())) {
+    return 'Enter a valid business email address.';
+  }
+  if (!input.businessPhone.trim() || input.businessPhone.trim().length < 10) {
+    return 'Enter a valid business phone number.';
+  }
+  if (input.addressLine1.trim().length < 5) {
+    return 'Business address must be at least 5 characters.';
+  }
+  if (input.city.trim().length < 2 || input.state.trim().length < 2) {
+    return 'City and state are required.';
+  }
+  if (!/^\d{6}$/.test(input.postalCode.trim())) {
+    return 'Postal code must be a valid 6-digit Indian PIN.';
+  }
+  return null;
+}
+
+/** Updates only non-KYC contact/address fields; never mutates status, KYC, slug, or payout fields. */
+export async function updateSellerOwnProfile(
+  supabase: SupabaseClient,
+  input: SellerEditableProfileInput,
+): Promise<ApiResult<SellerEditableProfileInput>> {
+  const err = validateSellerEditableProfileInput(input);
+  if (err) return { data: null, error: err };
+
+  const sellerRes = await resolveCurrentSellerId(supabase);
+  if (sellerRes.error || !sellerRes.data) return { data: null, error: sellerRes.error };
+
+  const normalized: SellerEditableProfileInput = {
+    businessPhone: input.businessPhone.trim(),
+    businessEmail: input.businessEmail.trim(),
+    addressLine1: input.addressLine1.trim(),
+    city: input.city.trim(),
+    state: input.state.trim(),
+    postalCode: input.postalCode.trim(),
+  };
+
+  const { error } = await supabase
+    .from('sellers')
+    .update({
+      business_phone: normalized.businessPhone,
+      business_email: normalized.businessEmail,
+      address_line_1: normalized.addressLine1,
+      city: normalized.city,
+      state: normalized.state,
+      postal_code: normalized.postalCode,
+    })
+    .eq('id', sellerRes.data);
+
+  if (error) return { data: null, error: error.message };
+  return { data: normalized, error: null };
+}

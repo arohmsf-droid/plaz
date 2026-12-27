@@ -42,6 +42,7 @@ export interface FinanceOverviewSummary {
   heldSettlementsCount: number;
   openExceptionsCount: number;
   criticalExceptionsCount: number;
+  truncated?: boolean;
 }
 
 /** Escapes CSV values and neutralizes spreadsheet formula injection (=, +, -, @, \t, \r). */
@@ -80,28 +81,56 @@ export async function verifySellerSettlementIntegrity(
   return { data: data as SettlementIntegrityResult, error: null };
 }
 
+const FINANCE_PAGE_SIZE = 500;
+const FINANCE_MAX_PAGES = 20; // Safety cap: 10,000 rows per table before flagging `truncated: true`
+
+async function fetchAllFinanceRows<T>(
+  supabase: SupabaseClient,
+  table: string,
+  columns: string,
+): Promise<{ rows: T[]; truncated: boolean; error: string | null }> {
+  const rows: T[] = [];
+  for (let page = 0; page < FINANCE_MAX_PAGES; page += 1) {
+    const from = page * FINANCE_PAGE_SIZE;
+    const to = from + FINANCE_PAGE_SIZE - 1;
+    const { data, error } = await supabase
+      .from(table)
+      .select(columns)
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (error) return { rows: [], truncated: false, error: error.message };
+    const chunk = (data ?? []) as T[];
+    rows.push(...chunk);
+    if (chunk.length < FINANCE_PAGE_SIZE) {
+      return { rows, truncated: false, error: null };
+    }
+  }
+  return { rows, truncated: true, error: null };
+}
+
 export async function fetchFinanceOverviewSummary(
   supabase: SupabaseClient,
 ): Promise<ApiResult<FinanceOverviewSummary>> {
   const [batchesRes, refundsRes, settlesRes, excRes] = await Promise.all([
-    supabase
-      .from('gateway_settlement_batches')
-      .select('gross_captured_inr, gateway_fee_inr, gateway_tax_inr, refunds_inr, net_settled_inr')
-      .limit(500),
-    supabase.from('refunds').select('status, amount_inr').limit(500),
-    supabase.from('seller_settlements').select('status, net_payout_inr').limit(500),
-    supabase.from('reconciliation_exceptions').select('status, severity').limit(500),
+    fetchAllFinanceRows<Record<string, unknown>>(
+      supabase,
+      'gateway_settlement_batches',
+      'gross_captured_inr, gateway_fee_inr, gateway_tax_inr, refunds_inr, net_settled_inr',
+    ),
+    fetchAllFinanceRows<Record<string, unknown>>(supabase, 'refunds', 'status, amount_inr'),
+    fetchAllFinanceRows<Record<string, unknown>>(supabase, 'seller_settlements', 'status, net_payout_inr'),
+    fetchAllFinanceRows<Record<string, unknown>>(supabase, 'reconciliation_exceptions', 'status, severity'),
   ]);
 
   const firstErr = batchesRes.error ?? refundsRes.error ?? settlesRes.error ?? excRes.error;
-  if (firstErr) return { data: null, error: firstErr.message };
+  if (firstErr) return { data: null, error: firstErr };
 
   let grossCapturedInr = 0;
   let gatewayFeeInr = 0;
   let gatewayTaxInr = 0;
   let refundsInBatchesInr = 0;
   let netSettledInr = 0;
-  for (const b of batchesRes.data ?? []) {
+  for (const b of batchesRes.rows) {
     grossCapturedInr += Number(b.gross_captured_inr ?? 0);
     gatewayFeeInr += Number(b.gateway_fee_inr ?? 0);
     gatewayTaxInr += Number(b.gateway_tax_inr ?? 0);
@@ -110,7 +139,7 @@ export async function fetchFinanceOverviewSummary(
   }
 
   const refundsByStatus: Record<string, { count: number; amountInr: number }> = {};
-  for (const r of refundsRes.data ?? []) {
+  for (const r of refundsRes.rows) {
     const st = String(r.status ?? 'unknown');
     refundsByStatus[st] = refundsByStatus[st] ?? { count: 0, amountInr: 0 };
     refundsByStatus[st].count += 1;
@@ -119,7 +148,7 @@ export async function fetchFinanceOverviewSummary(
 
   let sellerPayableInr = 0;
   let heldSettlementsCount = 0;
-  for (const s of settlesRes.data ?? []) {
+  for (const s of settlesRes.rows) {
     if (s.status === 'on_hold') heldSettlementsCount += 1;
     if (s.status !== 'paid' && s.status !== 'cancelled') {
       sellerPayableInr += Number(s.net_payout_inr ?? 0);
@@ -128,12 +157,15 @@ export async function fetchFinanceOverviewSummary(
 
   let openExceptionsCount = 0;
   let criticalExceptionsCount = 0;
-  for (const ex of excRes.data ?? []) {
+  for (const ex of excRes.rows) {
     if (ex.status === 'open' || ex.status === 'investigating') {
       openExceptionsCount += 1;
       if (ex.severity === 'critical') criticalExceptionsCount += 1;
     }
   }
+
+  const truncated =
+    batchesRes.truncated || refundsRes.truncated || settlesRes.truncated || excRes.truncated;
 
   return {
     data: {
@@ -147,6 +179,7 @@ export async function fetchFinanceOverviewSummary(
       heldSettlementsCount,
       openExceptionsCount,
       criticalExceptionsCount,
+      truncated,
     },
     error: null,
   };

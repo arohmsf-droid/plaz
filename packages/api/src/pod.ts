@@ -208,13 +208,17 @@ export async function fetchDeliveryPodRecords(
 
 export async function fetchDeliveryComplaints(
   supabase: SupabaseClient,
+  category?: 'all' | 'delivery' | 'quality' | 'payment' | 'refund' | 'compliance',
 ): Promise<ApiResult<DeliveryComplaintRow[]>> {
-  const { data, error } = await supabase
+  let query = supabase
     .from('complaints')
     .select('id, ticket_number, order_id, customer_id, category, priority, subject, description, status, resolution_notes, resolved_at, created_at')
-    .eq('category', 'delivery')
     .order('created_at', { ascending: false })
     .limit(100);
+  if (category && category !== 'all') {
+    query = query.eq('category', category);
+  }
+  const { data, error } = await query;
   if (error) return { data: null, error: error.message };
   return { data: (data ?? []) as DeliveryComplaintRow[], error: null };
 }

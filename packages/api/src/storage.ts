@@ -77,17 +77,76 @@ export async function uploadMediaWithRetry(
 
       opts.onProgress?.(85);
       // Invoke fail-closed server-side validation + malware scan
-      const { data: scanData } = await opts.supabase.functions.invoke('media-validate-upload', {
-        body: { bucket: opts.bucket, path: opts.path, expectedMime: opts.contentType },
-      });
+      const { data: scanData, error: scanErr } = await opts.supabase.functions.invoke(
+        'media-validate-upload',
+        {
+          body: { bucket: opts.bucket, path: opts.path, expectedMime: opts.contentType },
+        },
+      );
 
       opts.onProgress?.(100);
+      const rawStatus =
+        typeof scanData?.scanStatus === 'string' ? scanData.scanStatus.trim() : '';
+      const serverReason =
+        typeof scanData?.reason === 'string' && scanData.reason.trim()
+          ? scanData.reason.trim()
+          : typeof scanData?.error === 'string' && scanData.error.trim()
+            ? scanData.error.trim()
+            : '';
+
+      if (rawStatus === 'quarantined') {
+        return {
+          ok: false,
+          bucket: opts.bucket,
+          path: opts.path,
+          checksumHex,
+          scanStatus: 'quarantined',
+          error: serverReason || 'File was quarantined by validation or malware scan.',
+        };
+      }
+
+      if (scanErr) {
+        return {
+          ok: false,
+          bucket: opts.bucket,
+          path: opts.path,
+          checksumHex,
+          scanStatus: 'scan_failed',
+          error: scanErr.message || serverReason || 'Malware validation service error.',
+        };
+      }
+
+      if (rawStatus === 'clean') {
+        return {
+          ok: true,
+          bucket: opts.bucket,
+          path: opts.path,
+          checksumHex,
+          scanStatus: 'clean',
+        };
+      }
+
+      if (rawStatus === 'scan_failed') {
+        return {
+          ok: false,
+          bucket: opts.bucket,
+          path: opts.path,
+          checksumHex,
+          scanStatus: 'scan_failed',
+          error: serverReason || 'Malware scan failed closed; file is not eligible for approval.',
+        };
+      }
+
       return {
-        ok: true,
+        ok: false,
         bucket: opts.bucket,
         path: opts.path,
         checksumHex,
-        scanStatus: (scanData?.scanStatus as UploadMediaResult['scanStatus']) ?? 'pending',
+        scanStatus: rawStatus === 'pending' ? 'pending' : 'scan_failed',
+        error:
+          rawStatus === 'pending'
+            ? 'Malware scan is still pending; approval remains blocked until clean scan.'
+            : 'Unexpected malware scan status; upload could not be verified.',
       };
     }
 

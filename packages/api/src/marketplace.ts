@@ -599,3 +599,105 @@ export async function fetchPartnerShipments(
   if (error) return { data: null, error: error.message };
   return { data: (data ?? []) as CustomerShipmentSummary[], error: null };
 }
+
+// =============================================================================
+// Customer Support & Complaints Persistence (RLS-enforced on public.complaints)
+// =============================================================================
+
+export type CustomerComplaintCategory =
+  | 'quality'
+  | 'delivery'
+  | 'payment'
+  | 'refund'
+  | 'compliance';
+
+export interface CustomerComplaintRow {
+  id: string;
+  ticket_number: string;
+  order_id: string | null;
+  customer_id: string | null;
+  category: CustomerComplaintCategory;
+  priority: string;
+  subject: string;
+  description: string;
+  status: string;
+  resolution_notes: string | null;
+  created_at: string;
+}
+
+export async function createCustomerComplaint(
+  supabase: SupabaseClient,
+  input: {
+    category: CustomerComplaintCategory;
+    subject: string;
+    description: string;
+    orderId?: string | null;
+    priority?: 'low' | 'normal' | 'high' | 'urgent';
+  },
+): Promise<ApiResult<CustomerComplaintRow>> {
+  const subject = input.subject.trim();
+  const description = input.description.trim();
+  if (subject.length < 3) {
+    return { data: null, error: 'Subject must be at least 3 characters.' };
+  }
+  if (description.length < 10) {
+    return { data: null, error: 'Description must be at least 10 characters.' };
+  }
+
+  const { data: userData, error: userErr } = await supabase.auth.getUser();
+  if (userErr || !userData.user) {
+    return { data: null, error: 'Please sign in to submit a support ticket.' };
+  }
+
+  const { data: customer, error: custErr } = await supabase
+    .from('customers')
+    .select('id')
+    .eq('user_id', userData.user.id)
+    .maybeSingle();
+  if (custErr) return { data: null, error: custErr.message };
+  if (!customer?.id) {
+    return { data: null, error: 'Customer profile not found for this account.' };
+  }
+
+  const ticketNumber = `TKT-${Date.now().toString(36).toUpperCase()}-${Math.random()
+    .toString(36)
+    .slice(2, 6)
+    .toUpperCase()}`;
+
+  const { data, error } = await supabase
+    .from('complaints')
+    .insert({
+      ticket_number: ticketNumber,
+      customer_id: customer.id as string,
+      order_id: input.orderId?.trim() || null,
+      category: input.category,
+      priority: input.priority ?? 'normal',
+      subject,
+      description,
+    })
+    .select(
+      'id,ticket_number,order_id,customer_id,category,priority,subject,description,status,resolution_notes,created_at',
+    )
+    .single();
+
+  if (error) return { data: null, error: error.message };
+  return { data: data as CustomerComplaintRow, error: null };
+}
+
+export async function fetchCustomerComplaints(
+  supabase: SupabaseClient,
+): Promise<ApiResult<CustomerComplaintRow[]>> {
+  const { data: userData, error: userErr } = await supabase.auth.getUser();
+  if (userErr || !userData.user) return { data: [], error: null };
+
+  const { data, error } = await supabase
+    .from('complaints')
+    .select(
+      'id,ticket_number,order_id,customer_id,category,priority,subject,description,status,resolution_notes,created_at',
+    )
+    .order('created_at', { ascending: false })
+    .limit(30);
+
+  if (error) return { data: null, error: error.message };
+  return { data: (data ?? []) as CustomerComplaintRow[], error: null };
+}

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ApiResult } from './marketplace';
+import { validateIdempotencyKeyInput } from './partner-kyc';
 
 export type ShipmentStatus =
   | 'scheduled'
@@ -323,6 +324,7 @@ export async function reviewDeliveryPartner(
     action: PartnerReviewAction;
     note?: string;
     homeHubId?: string;
+    idempotencyKey?: string;
   },
 ): Promise<
   ApiResult<{
@@ -333,6 +335,7 @@ export async function reviewDeliveryPartner(
     is_available: boolean;
     home_hub_id: string | null;
     review_note: string | null;
+    replayed?: boolean;
   }>
 > {
   const trimmed = (input.note ?? '').trim();
@@ -342,12 +345,20 @@ export async function reviewDeliveryPartner(
       error: `Review note (min 5 characters) is mandatory for ${input.action}.`,
     };
   }
-  const { data, error } = await supabase.rpc('review_delivery_partner', {
+  const keyCheck = validateIdempotencyKeyInput(input.idempotencyKey);
+  if (!keyCheck.ok) {
+    return { data: null, error: keyCheck.error };
+  }
+  const params: Record<string, unknown> = {
     p_partner_id: input.partnerId,
     p_action: input.action,
     p_note: trimmed || null,
     p_home_hub_id: input.homeHubId || null,
-  });
+  };
+  if (keyCheck.key !== undefined) {
+    params.p_idempotency_key = keyCheck.key;
+  }
+  const { data, error } = await supabase.rpc('review_delivery_partner', params);
   if (error) return { data: null, error: error.message };
   return {
     data: data as {
@@ -358,7 +369,172 @@ export async function reviewDeliveryPartner(
       is_available: boolean;
       home_hub_id: string | null;
       review_note: string | null;
+      replayed?: boolean;
     },
     error: null,
   };
+}
+
+// =============================================================================
+// F12.44 — Shipment QR / Barcode Payload & Safe Label Helpers (Zero PII)
+// =============================================================================
+
+export const SHIPMENT_TRACKING_NUMBER_REGEX = /^TRK-[A-Z0-9-]{4,32}$/;
+
+export function normalizeShipmentTrackingNumber(raw: string): string {
+  return (raw ?? '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+/**
+ * Generates the canonical PLAZ shipment QR payload containing ONLY the secure
+ * shipment tracking reference (never customer name, phone, email, address, or OTP).
+ */
+export function buildShipmentQrPayload(trackingNumber: string): ApiResult<string> {
+  const normalized = normalizeShipmentTrackingNumber(trackingNumber);
+  if (!SHIPMENT_TRACKING_NUMBER_REGEX.test(normalized)) {
+    return {
+      data: null,
+      error: `Invalid tracking number format: "${normalized.slice(0, 32)}". Expected TRK-XXXX.`,
+    };
+  }
+  return { data: `plaz://track/${normalized}`, error: null };
+}
+
+/**
+ * Parses and validates a scanned shipment QR code or barcode payload.
+ * Accepts plain `TRK-...` strings or `plaz://track/TRK-...` / `https://.../TRK-...` URIs.
+ */
+export function parseShipmentQrPayload(
+  raw: string,
+): { ok: true; trackingNumber: string } | { ok: false; error: string } {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Empty barcode or QR payload.' };
+  }
+  let candidate = trimmed;
+  if (/^(https?:\/\/|plaz:\/\/)/i.test(trimmed)) {
+    const withoutQuery = trimmed.split(/[?#]/)[0] ?? '';
+    const parts = withoutQuery.split('/').filter(Boolean);
+    candidate = parts[parts.length - 1] ?? '';
+  }
+  const normalized = normalizeShipmentTrackingNumber(candidate);
+  if (!SHIPMENT_TRACKING_NUMBER_REGEX.test(normalized)) {
+    return {
+      ok: false,
+      error: `Invalid PLAZ tracking reference: "${normalized.slice(0, 32)}". Expected TRK-XXXX format.`,
+    };
+  }
+  return { ok: true, trackingNumber: normalized };
+}
+
+export type HubAssignmentStatus = 'assigned' | 'origin_only' | 'destination_only' | 'unassigned';
+
+export function getHubAssignmentStatus(
+  originHubId: string | null | undefined,
+  destinationHubId: string | null | undefined,
+): HubAssignmentStatus {
+  const hasOrigin = Boolean(originHubId);
+  const hasDest = Boolean(destinationHubId);
+  if (hasOrigin && hasDest) return 'assigned';
+  if (hasOrigin) return 'origin_only';
+  if (hasDest) return 'destination_only';
+  return 'unassigned';
+}
+
+export interface ShipmentLabelData {
+  trackingNumber: string;
+  qrPayload: string;
+  scope: string;
+  weightKg: string;
+  status: ShipmentStatus;
+  originHubId: string | null;
+  destinationHubId: string | null;
+  hubAssignmentStatus: HubAssignmentStatus;
+}
+
+/**
+ * Constructs printable shipment label metadata containing zero customer PII.
+ */
+export function buildShipmentLabelData(
+  shipment: Pick<
+    ShipmentRecord,
+    'tracking_number' | 'scope' | 'actual_weight_kg' | 'status' | 'origin_hub_id' | 'destination_hub_id'
+  >,
+): ApiResult<ShipmentLabelData> {
+  const qrRes = buildShipmentQrPayload(shipment.tracking_number);
+  if (qrRes.error || !qrRes.data) {
+    return { data: null, error: qrRes.error ?? 'Unable to generate shipment QR payload.' };
+  }
+  const trackingNumber = normalizeShipmentTrackingNumber(shipment.tracking_number);
+  return {
+    data: {
+      trackingNumber,
+      qrPayload: qrRes.data,
+      scope: shipment.scope,
+      weightKg: Number(shipment.actual_weight_kg).toFixed(3),
+      status: shipment.status,
+      originHubId: shipment.origin_hub_id ?? null,
+      destinationHubId: shipment.destination_hub_id ?? null,
+      hubAssignmentStatus: getHubAssignmentStatus(shipment.origin_hub_id, shipment.destination_hub_id),
+    },
+    error: null,
+  };
+}
+
+// ISO/IEC 16388 Code 39 patterns (n=narrow, w=wide; alternating bar/space starting with bar)
+const CODE39_PATTERNS: Record<string, string> = {
+  '0': 'nnnwwnwnn', '1': 'wnnwnnnnw', '2': 'nnwwnnnnw', '3': 'wnwwnnnnn',
+  '4': 'nnnwwnnnw', '5': 'wnnwwnnnn', '6': 'nnwwwnnnn', '7': 'nnnwnnwnw',
+  '8': 'wnnwnnwnn', '9': 'nnwwnnwnn',
+  A: 'wnnnnwnnw', B: 'nnwnnwnnw', C: 'wnwnnwnnn', D: 'nnnnwwnnw',
+  E: 'wnnnwwnnn', F: 'nnwnwwnnn', G: 'nnnnnwwnw', H: 'wnnnnwwnn',
+  I: 'nnwnnwwnn', J: 'nnnnwwwnn', K: 'wnnnnnnww', L: 'nnwnnnnww',
+  M: 'wnwnnnnwn', N: 'nnnnwnnww', O: 'wnnnwnnwn', P: 'nnwnwnnwn',
+  Q: 'nnnnnnwww', R: 'wnnnnnwwn', S: 'nnwnnnwwn', T: 'nnnnwnwwn',
+  U: 'wwnnnnnnw', V: 'nwwnnnnnw', W: 'wwwnnnnnn', X: 'nwnnwnnnw',
+  Y: 'wwnnwnnnn', Z: 'nwwnwnnnn',
+  '-': 'nwnnnnwnw', '.': 'wwnnnnwnn', ' ': 'nwwnnnwnn', '*': 'nwnnwnwnn',
+  '$': 'nwnwnwnnn', '/': 'nwnwnnnwn', '+': 'nwnnnwnwn', '%': 'nnnwnwnwn',
+};
+
+export interface Code39Bar {
+  x: number;
+  width: number;
+}
+
+/**
+ * Generates deterministic Code 39 SVG bar positions for printable shipment labels.
+ * Compatible with expo-camera's `code39` scanner in apps/delivery.
+ */
+export function encodeCode39Bars(
+  rawText: string,
+  narrowWidth = 2,
+  wideWidth = 5,
+): ApiResult<{ bars: Code39Bar[]; totalWidth: number }> {
+  const clean = normalizeShipmentTrackingNumber(rawText);
+  if (!clean) {
+    return { data: null, error: 'Barcode text cannot be empty.' };
+  }
+  const encoded = `*${clean}*`;
+  const bars: Code39Bar[] = [];
+  let cursor = 0;
+
+  for (let i = 0; i < encoded.length; i += 1) {
+    const ch = encoded[i] ?? '';
+    const pattern = CODE39_PATTERNS[ch];
+    if (!pattern) {
+      return { data: null, error: `Unsupported Code 39 character: "${ch}".` };
+    }
+    for (let j = 0; j < pattern.length; j += 1) {
+      const width = pattern[j] === 'w' ? wideWidth : narrowWidth;
+      if (j % 2 === 0) {
+        bars.push({ x: cursor, width });
+      }
+      cursor += width;
+    }
+    if (i < encoded.length - 1) {
+      cursor += narrowWidth; // inter-character gap
+    }
+  }
+  return { data: { bars, totalWidth: cursor }, error: null };
 }
