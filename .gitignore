@@ -31,3 +31,8 @@ Thumbs.db
 # Supabase local temp
 supabase/.temp/
 supabase/.branches/
+
+# Signing keystores & Expo local cache
+*.keystore
+*.jks
+.expo/
