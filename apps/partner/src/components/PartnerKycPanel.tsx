@@ -1,14 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { FileUp, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { ExternalLink, FileUp, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { validateFileSizeAndType } from '@plaz/validation';
 import {
   createBrowserSupabaseClient,
   fetchPartnerDocuments,
   getMissingPartnerDocs,
   isSupabaseConfigured,
+  maskDrivingLicence,
   PARTNER_MANDATORY_DOCS,
+  requestSignedMediaUrl,
   uploadMediaWithRetry,
   type PartnerDocScope,
   type PartnerDocType,
@@ -38,31 +40,48 @@ function badgeClass(status: string): string {
   return 'border-amber-400/30 bg-amber-500/15 text-amber-200';
 }
 
-export function PartnerKycPanel() {
+export function PartnerKycPanel({ refreshKey = 0 }: { refreshKey?: number }) {
   const [partnerId, setPartnerId] = useState<string | null>(null);
   const [partnerType, setPartnerType] = useState<PartnerType>('individual');
   const [docs, setDocs] = useState<PartnerDocumentRow[]>([]);
   const [docType, setDocType] = useState<PartnerDocType>('identity_proof');
   const [docNumber, setDocNumber] = useState('');
-  const [replacesId, setReplacesId] = useState('');
+  const [replacesDoc, setReplacesDoc] = useState<PartnerDocumentRow | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadReqIdRef = useRef(0);
+
+  const clearUploadDraft = useCallback(() => {
+    setFile(null);
+    setDocNumber('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  }, []);
 
   const load = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
     if (!isSupabaseConfigured()) {
       setLoading(false);
       return;
     }
     const supabase = createBrowserSupabaseClient();
-    if (!supabase) return;
+    if (!supabase) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
-    const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) {
+    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    if (reqId !== loadReqIdRef.current) return;
+    if (userErr || !userData.user) {
+      setPartnerId(null);
+      setDocs([]);
+      setReplacesDoc(null);
       setLoading(false);
       return;
     }
@@ -71,6 +90,7 @@ export function PartnerKycPanel() {
       .select('id,partner_type')
       .eq('user_id', userData.user.id)
       .maybeSingle();
+    if (reqId !== loadReqIdRef.current) return;
     if (dpErr) {
       setError(dpErr.message);
       setLoading(false);
@@ -78,12 +98,15 @@ export function PartnerKycPanel() {
     }
     if (!dp?.id) {
       setPartnerId(null);
+      setDocs([]);
+      setReplacesDoc(null);
       setLoading(false);
       return;
     }
     setPartnerId(dp.id as string);
     setPartnerType(((dp.partner_type as PartnerType | null) ?? 'individual'));
     const dRes = await fetchPartnerDocuments(supabase, [dp.id as string]);
+    if (reqId !== loadReqIdRef.current) return;
     if (dRes.error) setError(dRes.error);
     else setDocs(dRes.data ?? []);
     setLoading(false);
@@ -91,10 +114,39 @@ export function PartnerKycPanel() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    return () => {
+      loadReqIdRef.current += 1;
+    };
+  }, [load, refreshKey]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        loadReqIdRef.current += 1;
+        setPartnerId(null);
+        setDocs([]);
+        setReplacesDoc(null);
+        clearUploadDraft();
+        setError(null);
+        setMsg(null);
+        setLoading(false);
+      } else if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+        void load();
+      }
+    });
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [load, clearUploadDraft]);
 
   async function onUpload(e: FormEvent) {
     e.preventDefault();
+    if (busy) return;
     if (!partnerId || !file) {
       setError('Select a valid PDF/JPEG/PNG/WebP document first.');
       return;
@@ -114,9 +166,7 @@ export function PartnerKycPanel() {
     if (!supabase) return;
     const docId = crypto.randomUUID();
     const path = `${partnerId}/originals/partner_docs/${docId}.${check.ext}`;
-    const maskedNo = docNumber.trim()
-      ? `${'•'.repeat(Math.max(0, docNumber.trim().length - 4))}${docNumber.trim().slice(-4)}`
-      : null;
+    const maskedNo = docNumber.trim() ? maskDrivingLicence(docNumber.trim()) : null;
 
     setBusy(true);
     setError(null);
@@ -142,7 +192,7 @@ export function PartnerKycPanel() {
           mime_type: file.type,
           file_size_bytes: file.size,
           sha256_checksum: checksumHex,
-          replaces_document_id: replacesId.trim() || null,
+          replaces_document_id: replacesDoc?.id ?? null,
           status: 'pending',
         }),
     });
@@ -151,11 +201,30 @@ export function PartnerKycPanel() {
       setError(res.error ?? 'Upload failed.');
       return;
     }
-    setFile(null);
-    setDocNumber('');
-    setReplacesId('');
+    clearUploadDraft();
+    setReplacesDoc(null);
     setMsg(`Uploaded securely to private storage. Malware scan status: ${res.scanStatus}.`);
     await load();
+  }
+
+  async function onPreview(doc: PartnerDocumentRow) {
+    if (doc.scan_status !== 'clean' || previewingId) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setPreviewingId(doc.id);
+    setError(null);
+    const res = await requestSignedMediaUrl({
+      supabase,
+      targetType: 'partner_document',
+      targetId: doc.id,
+      download: false,
+    });
+    setPreviewingId(null);
+    if (!res.url) {
+      setError(res.error ?? 'Unable to generate secure preview URL.');
+      return;
+    }
+    window.open(res.url, '_blank', 'noopener,noreferrer');
   }
 
   if (loading) return <div className="plaz-panel p-4 text-xs text-slate-400">Loading KYC checklist...</div>;
@@ -203,10 +272,28 @@ export function PartnerKycPanel() {
       {msg && <div className="rounded border border-emerald-400/30 bg-emerald-500/10 p-2.5 text-emerald-100">{msg}</div>}
 
       <form onSubmit={onUpload} className="grid gap-2.5 sm:grid-cols-2">
+        {replacesDoc && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100 sm:col-span-2">
+            <span>
+              Replacing <strong>{DOC_LABELS[replacesDoc.document_type]?.label ?? replacesDoc.document_type}</strong> (v{replacesDoc.version}). New upload will be saved as v{replacesDoc.version + 1}.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setReplacesDoc(null);
+                clearUploadDraft();
+              }}
+              className="rounded border border-amber-300/40 px-2 py-0.5 text-[10px] hover:bg-amber-500/20"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
         <select
           value={docType}
+          disabled={Boolean(replacesDoc)}
           onChange={(e) => setDocType(e.target.value as PartnerDocType)}
-          className="rounded border border-white/15 bg-plaz-navy-950/80 px-3 py-2 text-white"
+          className="rounded border border-white/15 bg-plaz-navy-950/80 px-3 py-2 text-white disabled:opacity-60"
         >
           {Object.entries(DOC_LABELS).map(([k, v]) => (
             <option key={k} value={k}>
@@ -221,16 +308,11 @@ export function PartnerKycPanel() {
           className="rounded border border-white/15 bg-plaz-navy-950/80 px-3 py-2 text-white"
         />
         <input
-          placeholder="Replaces Rejected Doc UUID (optional)"
-          value={replacesId}
-          onChange={(e) => setReplacesId(e.target.value)}
-          className="rounded border border-white/15 bg-plaz-navy-950/80 px-3 py-2 text-white"
-        />
-        <input
+          ref={fileInputRef}
           type="file"
           accept={docType === 'profile_photo' ? 'image/jpeg,image/png,image/webp' : '.pdf,image/jpeg,image/png,image/webp'}
           onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-          className="text-slate-300"
+          className="text-slate-300 sm:col-span-2"
         />
         <div className="sm:col-span-2">
           <button
@@ -238,43 +320,104 @@ export function PartnerKycPanel() {
             disabled={busy}
             className="rounded bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
           >
-            {busy ? `Uploading ${progress}%...` : 'Upload & Queue ClamAV Scan'}
+            {busy ? `Uploading ${progress}%...` : replacesDoc ? 'Upload Replacement & Queue Scan' : 'Upload & Queue ClamAV Scan'}
           </button>
         </div>
       </form>
 
-      {docs.length > 0 && (
-        <div className="space-y-2 border-t border-white/10 pt-3">
-          {docs.map((d) => (
-            <div key={d.id} className="space-y-1 rounded border border-white/10 bg-plaz-navy-950/60 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  <strong className="text-white">{DOC_LABELS[d.document_type]?.label ?? d.document_type}</strong>{' '}
-                  <span className="text-slate-400">v{d.version}</span>
-                  {d.document_number_masked && (
-                    <span className="ml-2 text-slate-400">{d.document_number_masked}</span>
+      {docs.length > 0 && (() => {
+        const replacedIds = new Set(
+          docs.map((x) => x.replaces_document_id).filter((id): id is string => Boolean(id)),
+        );
+        return (
+          <div className="space-y-2 border-t border-white/10 pt-3">
+            {docs.map((d) => {
+              const isSuperseded =
+                replacedIds.has(d.id) ||
+                docs.some(
+                  (other) =>
+                    other.id !== d.id &&
+                    other.document_type === d.document_type &&
+                    other.version > d.version,
+                );
+              const isScanBlocked =
+                d.scan_status === 'quarantined' || d.scan_status === 'scan_failed';
+              const needsReplacement =
+                !isSuperseded &&
+                (d.status === 'rejected' || d.status === 'under_review' || isScanBlocked);
+              return (
+                <div key={d.id} className="space-y-1 rounded border border-white/10 bg-plaz-navy-950/60 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong className="text-white">{DOC_LABELS[d.document_type]?.label ?? d.document_type}</strong>{' '}
+                      <span className="text-slate-400">v{d.version}</span>
+                      {d.document_number_masked && (
+                        <span className="ml-2 text-slate-400">{d.document_number_masked}</span>
+                      )}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      {d.scan_status === 'clean' && (
+                        <button
+                          type="button"
+                          disabled={previewingId === d.id}
+                          onClick={() => void onPreview(d)}
+                          className="inline-flex items-center gap-1 rounded border border-sky-400/30 bg-sky-500/15 px-1.5 py-0.5 text-sky-100 hover:bg-sky-500/25 disabled:opacity-50"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          {previewingId === d.id ? 'Opening...' : 'Preview'}
+                        </button>
+                      )}
+                      <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${badgeClass(d.scan_status)}`}>
+                        {d.scan_status === 'clean' ? <ShieldCheck className="h-3 w-3" /> : <ShieldAlert className="h-3 w-3" />}
+                        scan: {d.scan_status}
+                      </span>
+                      <span className={`rounded border px-1.5 py-0.5 ${badgeClass(d.status)}`}>
+                        {d.status}
+                      </span>
+                    </div>
+                  </div>
+                  {(d.status === 'rejected' || d.status === 'under_review' || isScanBlocked) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-rose-200">
+                      <span>
+                        {d.status === 'rejected'
+                          ? d.rejection_reason
+                            ? `Rejected: ${d.rejection_reason}`
+                            : 'Rejected — replacement required.'
+                          : d.status === 'under_review'
+                            ? d.rejection_reason
+                              ? `More info requested: ${d.rejection_reason}`
+                              : 'More information requested by reviewer.'
+                            : d.scan_status === 'quarantined'
+                              ? 'Quarantined by malware scan — upload a clean replacement.'
+                              : 'Malware scan failed — upload a clean replacement or retry later.'}
+                      </span>
+                      {needsReplacement ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearUploadDraft();
+                            setDocType(d.document_type);
+                            setReplacesDoc(d);
+                            setError(null);
+                            setMsg(null);
+                          }}
+                          className="rounded border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25"
+                        >
+                          Replace Document
+                        </button>
+                      ) : isSuperseded ? (
+                        <span className="rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-400">
+                          Superseded
+                        </span>
+                      ) : null}
+                    </div>
                   )}
-                </span>
-                <div className="flex gap-1.5 text-[10px]">
-                  <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 ${badgeClass(d.scan_status)}`}>
-                    {d.scan_status === 'clean' ? <ShieldCheck className="h-3 w-3" /> : <ShieldAlert className="h-3 w-3" />}
-                    scan: {d.scan_status}
-                  </span>
-                  <span className={`rounded border px-1.5 py-0.5 ${badgeClass(d.status)}`}>
-                    {d.status}
-                  </span>
                 </div>
-              </div>
-              {d.status === 'rejected' && d.rejection_reason && (
-                <div className="text-[11px] text-rose-200">
-                  Rejected: {d.rejection_reason} — Replaces UUID:{' '}
-                  <code className="select-all text-sky-200">{d.id}</code>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+              );
+            })}
+          </div>
+        );
+      })()}
     </div>
   );
 }

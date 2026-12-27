@@ -92,6 +92,11 @@ export function AdminFinanceOverviewPanel() {
       </div>
 
       {error && <div className="rounded border border-rose-400/30 bg-rose-500/10 p-2.5 text-rose-100">{error}</div>}
+      {summary?.truncated && (
+        <div className="rounded border border-amber-400/30 bg-amber-500/10 p-2.5 text-amber-100">
+          Warning: One or more finance tables reached the 10,000-row per-table aggregation ceiling (20 pages × 500 rows). Totals shown below may be incomplete — run SQL/RPC aggregation before using these figures for accounting close.
+        </div>
+      )}
 
       {loading ? (
         <div className="text-slate-400">Loading finance summary...</div>

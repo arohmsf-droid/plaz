@@ -13,6 +13,7 @@ interface OpsCounts {
 
 export function PartnerOpsSummary() {
   const [counts, setCounts] = useState<OpsCounts | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
@@ -22,7 +23,11 @@ export function PartnerOpsSummary() {
       .from('delivery_assignments')
       .select('assignment_type,status')
       .limit(200)
-      .then(({ data }) => {
+      .then(({ data, error: queryErr }) => {
+        if (queryErr) {
+          setError(queryErr.message);
+          return;
+        }
         if (!data) return;
         const c: OpsCounts = {
           pendingPickups: 0,
@@ -42,6 +47,14 @@ export function PartnerOpsSummary() {
         setCounts(c);
       });
   }, []);
+
+  if (error) {
+    return (
+      <div className="rounded-lg border border-rose-500/30 bg-rose-950/30 px-4 py-3 text-xs text-rose-200">
+        Unable to load operations summary: {error}
+      </div>
+    );
+  }
 
   if (!counts) return null;
 

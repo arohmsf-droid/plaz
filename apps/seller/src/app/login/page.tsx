@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertTriangle, Lock, Mail } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, Lock, Mail } from 'lucide-react';
 import { createBrowserSupabaseClient, getCurrentUserRoles, hasAnyRole, isSupabaseConfigured } from '@plaz/api';
 import { loginSchema } from '@plaz/validation';
 
@@ -11,6 +11,7 @@ export default function SellerLoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const configured = isSupabaseConfigured();
@@ -36,9 +37,16 @@ export default function SellerLoginPage() {
       return;
     }
     const { data: roles, error: roleErr } = await getCurrentUserRoles(supabase);
+    const resolvedRoles = roles ?? [];
+    if (!roleErr && resolvedRoles.length === 0) {
+      setLoading(false);
+      router.push('/register');
+      router.refresh();
+      return;
+    }
     const allowed =
       !roleErr &&
-      hasAnyRole(roles ?? [], ['seller', 'super_admin', 'admin', 'ops_manager']);
+      hasAnyRole(resolvedRoles, ['seller', 'super_admin', 'admin', 'ops_manager']);
     if (!allowed) {
       await supabase.auth.signOut();
       setLoading(false);
@@ -94,12 +102,20 @@ export default function SellerLoginPage() {
             <div className="relative">
               <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 py-2.5 pl-10 pr-3 text-sm text-white"
+                className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 py-2.5 pl-10 pr-10 text-sm text-white"
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-white focus:outline-none focus:ring-1 focus:ring-emerald-400"
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
             </div>
           </label>
           <button

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Bike, CheckSquare, QrCode, ShieldAlert, Warehouse } from 'lucide-react';
+import { Bike, CheckSquare, QrCode, ShieldAlert, Wallet, Warehouse } from 'lucide-react';
 import { isSupabaseConfigured } from '@plaz/api';
 
 export default function PartnerHomePage() {
@@ -8,6 +8,7 @@ export default function PartnerHomePage() {
     { href: '/scan', icon: QrCode, title: 'QR / Barcode Custody Scan', desc: 'Pickup, sorting, dispatch & custody transfer logs.' },
     { href: '/hubs', icon: Warehouse, title: 'Hub Receiving & Manifests', desc: 'Confirm hub arrival, temperature & inspection handoff.' },
     { href: '/pod', icon: CheckSquare, title: 'Proof of Delivery (POD)', desc: 'OTP + photo capture & failed delivery reasons.' },
+    { href: '/earnings', icon: Wallet, title: 'Earnings & Payouts', desc: 'View completed deliveries and payout summaries.' },
     { href: '/incidents', icon: ShieldAlert, title: 'Returns & Incident Reports', desc: 'Log damage, temp breach, or reverse logistics.' },
   ];
 

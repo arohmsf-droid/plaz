@@ -2,15 +2,39 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { Eye, EyeOff } from 'lucide-react';
 import { maskPan, sellerOnboardingSchema } from '@plaz/validation';
 import { createBrowserSupabaseClient, isSupabaseConfigured } from '@plaz/api';
 
 const SELLER_AGREEMENT_VERSION = '2026-v1';
 
+function mapAuthErrorMessage(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes('rate limit') || lower.includes('over_email_send_rate_limit')) {
+    return 'Too many verification emails have been requested. Please wait before trying again.';
+  }
+  if (lower.includes('already registered') || lower.includes('already exists')) {
+    return 'An account with this email may already exist. Please sign in or use account recovery.';
+  }
+  if (lower.includes('invalid email') || lower.includes('email_address_invalid')) {
+    return 'Enter a valid email address.';
+  }
+  if (lower.includes('weak password') || lower.includes('password should be') || lower.includes('password must')) {
+    return 'Your password must meet the minimum requirements.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('network')) {
+    return 'Unable to connect. Please check your connection and try again.';
+  }
+  return raw;
+}
+
 export default function SellerRegisterPage() {
   const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [signedInEmail, setSignedInEmail] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authMsg, setAuthMsg] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
   const [form, setForm] = useState({
@@ -44,11 +68,24 @@ export default function SellerRegisterPage() {
     if (!supabase) return;
     void supabase.auth.getUser().then(({ data }) => {
       setAuthUserId(data.user?.id ?? null);
+      setSignedInEmail(data.user?.email ?? null);
       if (data.user?.email) {
         setForm((prev) => ({ ...prev, email: prev.email || data.user?.email || '' }));
       }
     });
   }, []);
+
+  async function onSignOut() {
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setSigningOut(true);
+    setAuthMsg(null);
+    await supabase.auth.signOut();
+    setSigningOut(false);
+    setAuthUserId(null);
+    setSignedInEmail(null);
+    setForm((prev) => ({ ...prev, email: '' }));
+  }
 
   async function onSignUp(e: FormEvent) {
     e.preventDefault();
@@ -70,18 +107,19 @@ export default function SellerRegisterPage() {
     });
     setAuthBusy(false);
     if (error) {
-      setAuthMsg({ type: 'err', msg: error.message });
+      setAuthMsg({ type: 'err', msg: mapAuthErrorMessage(error.message) });
       return;
     }
     if (data.user?.identities && data.user.identities.length === 0) {
       setAuthMsg({
         type: 'err',
-        msg: 'An account with this email already exists. Please sign in instead.',
+        msg: 'An account with this email may already exist. Please sign in or use account recovery.',
       });
       return;
     }
     if (data.session?.user) {
       setAuthUserId(data.session.user.id);
+      setSignedInEmail(data.session.user.email ?? authEmail.trim());
       setForm((prev) => ({ ...prev, email: prev.email || authEmail.trim() }));
       setAuthMsg({ type: 'ok', msg: 'Account created and signed in. Complete your business profile below.' });
     } else {
@@ -191,7 +229,22 @@ export default function SellerRegisterPage() {
           under the KYC section.
         </p>
 
-        {!authUserId && (
+        {authUserId ? (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-400/35 bg-amber-500/10 p-3.5 text-xs text-amber-100">
+            <span>
+              You are currently signed in as <strong>{signedInEmail ?? 'an active account'}</strong>.
+              Sign out to register a different account.
+            </span>
+            <button
+              type="button"
+              onClick={onSignOut}
+              disabled={signingOut}
+              className="rounded border border-amber-300/40 bg-amber-500/20 px-3 py-1.5 font-semibold text-amber-50 hover:bg-amber-500/30 disabled:opacity-50"
+            >
+              {signingOut ? 'Signing out...' : 'Sign Out'}
+            </button>
+          </div>
+        ) : (
           <form onSubmit={onSignUp} className="mt-5 space-y-3 rounded-lg border border-white/10 bg-plaz-navy-950/60 p-4 text-xs">
             <div className="font-semibold text-white">Step 1: Create Seller Account</div>
             <p className="text-slate-400">
@@ -221,15 +274,25 @@ export default function SellerRegisterPage() {
                 onChange={(e) => setAuthEmail(e.target.value)}
                 className="rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
               />
-              <input
-                type="password"
-                required
-                minLength={8}
-                placeholder="Password (min 8 chars)"
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                className="rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  placeholder="Password (min 8 chars)"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 py-2 pl-3 pr-10 text-sm text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-white focus:outline-none focus:ring-1 focus:ring-sky-400"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
             <button
               type="submit"
@@ -240,6 +303,12 @@ export default function SellerRegisterPage() {
             </button>
           </form>
         )}
+
+        <div className="mt-4 rounded-lg border border-white/10 bg-plaz-navy-950/40 p-3 text-xs text-slate-300">
+          <strong>KYC &amp; Approval Note:</strong> Fields marked <strong>*</strong> are required to
+          submit your application. Document approval requires successful malware scanning
+          (<code>clean</code> status) before compliance review.
+        </div>
 
         {status && (
           <div
@@ -288,15 +357,15 @@ export default function SellerRegisterPage() {
           </label>
           <label className="block text-xs text-slate-300">
             <span className="mb-1 block">City *</span>
-            <input required value={form.city} onChange={(e) => setForm((p) => ({ ...p, city: e.target.value }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
+            <input required placeholder="Bengaluru" value={form.city} onChange={(e) => setForm((p) => ({ ...p, city: e.target.value }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
           </label>
           <label className="block text-xs text-slate-300">
             <span className="mb-1 block">State *</span>
-            <input required value={form.state} onChange={(e) => setForm((p) => ({ ...p, state: e.target.value }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
+            <input required placeholder="Karnataka" value={form.state} onChange={(e) => setForm((p) => ({ ...p, state: e.target.value }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
           </label>
           <label className="block text-xs text-slate-300">
             <span className="mb-1 block">6-digit Business PIN *</span>
-            <input required maxLength={6} value={form.postalCode} onChange={(e) => setForm((p) => ({ ...p, postalCode: e.target.value }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
+            <input required maxLength={6} placeholder="560038" value={form.postalCode} onChange={(e) => setForm((p) => ({ ...p, postalCode: e.target.value }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
           </label>
           <label className="block text-xs text-slate-300">
             <span className="mb-1 block">PAN (stored masked)</span>
@@ -304,11 +373,11 @@ export default function SellerRegisterPage() {
           </label>
           <label className="block text-xs text-slate-300">
             <span className="mb-1 block">FSSAI License (14 digits)</span>
-            <input maxLength={14} value={form.fssaiLicenseNumber} onChange={(e) => setForm((p) => ({ ...p, fssaiLicenseNumber: e.target.value }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
+            <input maxLength={14} placeholder="14-digit FSSAI number" value={form.fssaiLicenseNumber} onChange={(e) => setForm((p) => ({ ...p, fssaiLicenseNumber: e.target.value }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
           </label>
           <label className="block text-xs text-slate-300">
             <span className="mb-1 block">GSTIN (15 chars, optional)</span>
-            <input maxLength={15} value={form.gstin} onChange={(e) => setForm((p) => ({ ...p, gstin: e.target.value.toUpperCase() }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
+            <input maxLength={15} placeholder="29ABCDE1234F1Z5" value={form.gstin} onChange={(e) => setForm((p) => ({ ...p, gstin: e.target.value.toUpperCase() }))} className="w-full rounded-lg border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white" />
           </label>
           <label className="block text-xs text-slate-300">
             <span className="mb-1 block">Bank Account Last 4 Digits (optional)</span>
@@ -352,6 +421,7 @@ export default function SellerRegisterPage() {
           <label className="flex items-start gap-2 rounded-lg border border-white/10 bg-plaz-navy-950/50 p-3 text-xs text-slate-300 sm:col-span-2">
             <input
               type="checkbox"
+              required
               checked={form.agreementAccepted}
               onChange={(e) => setForm((p) => ({ ...p, agreementAccepted: e.target.checked }))}
               className="mt-0.5"

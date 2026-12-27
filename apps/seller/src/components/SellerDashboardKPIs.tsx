@@ -64,7 +64,7 @@ export function SellerDashboardKPIs() {
             .eq('lifecycle_status', 'published'),
           supabase
             .from('seller_order_summary')
-            .select('order_id', { count: 'exact', head: true })
+            .select('order_id')
             .in('fulfilment_status', ['pending', 'awaiting_customer']),
           supabase
             .from('seller_settlements')
@@ -83,9 +83,15 @@ export function SellerDashboardKPIs() {
         const rawStatus = String((seller as { status?: string }).status ?? 'pending');
         const label = rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1).replace(/_/g, ' ');
 
+        const distinctPendingOrders = new Set(
+          ((ordersRes.data ?? []) as Array<{ order_id?: string | null }>)
+            .map((r) => r.order_id)
+            .filter((id): id is string => Boolean(id)),
+        ).size;
+
         setKpis({
           activeProducts: productsRes.count ?? 0,
-          pendingOrders: ordersRes.count ?? 0,
+          pendingOrders: distinctPendingOrders,
           verificationStatus: label,
           pendingSettlementInr: pendingSettlement,
         });

@@ -3,7 +3,7 @@
 import { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Lock } from 'lucide-react';
+import { Eye, EyeOff, Lock } from 'lucide-react';
 import { ADMIN_PORTAL_ROLES } from '@plaz/types';
 import {
   createBrowserSupabaseClient,
@@ -20,6 +20,7 @@ function PartnerLoginForm() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(
     reason === 'forbidden'
@@ -46,7 +47,14 @@ function PartnerLoginForm() {
       return;
     }
     const rolesRes = await getCurrentUserRoles(supabase);
-    if (rolesRes.error || !rolesRes.data || !hasAnyRole(rolesRes.data, ['delivery_partner', ...ADMIN_PORTAL_ROLES])) {
+    const resolvedRoles = rolesRes.data ?? [];
+    if (!rolesRes.error && resolvedRoles.length === 0) {
+      setLoading(false);
+      router.push('/register');
+      router.refresh();
+      return;
+    }
+    if (rolesRes.error || !rolesRes.data || !hasAnyRole(resolvedRoles, ['delivery_partner', ...ADMIN_PORTAL_ROLES])) {
       await supabase.auth.signOut();
       setError('Forbidden: delivery_partner or authorized ops role required.');
       setLoading(false);
@@ -76,13 +84,23 @@ function PartnerLoginForm() {
         </label>
         <label className="block text-xs text-slate-300">
           <span className="mb-1 block">Password</span>
-          <input
-            type="password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-sm text-white"
-          />
+          <div className="relative">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full rounded border border-white/15 bg-plaz-navy-950/70 py-2 pl-3 pr-10 text-sm text-white"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+            >
+              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
         </label>
         <button
           type="submit"

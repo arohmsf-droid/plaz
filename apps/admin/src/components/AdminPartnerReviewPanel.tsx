@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   createBrowserSupabaseClient,
+  createIdempotencyKeyManager,
   fetchPartnerDocuments,
   getMissingPartnerDocs,
   isSupabaseConfigured,
@@ -80,6 +81,7 @@ export function AdminPartnerReviewPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const idempotencyKeysRef = useRef(createIdempotencyKeyManager());
 
   const load = useCallback(async () => {
     if (!isSupabaseConfigured()) {
@@ -145,43 +147,60 @@ export function AdminPartnerReviewPanel() {
   async function act(p: PartnerRow, action: PartnerReviewAction) {
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return;
+    const note = (noteById[p.id] ?? '').trim();
+    const hubId = hubById[p.id] || '';
+    const attemptSig = `review_delivery_partner:${p.id}:${action}:${note}:${hubId}`;
+    const idempotencyKey = idempotencyKeysRef.current.getOrCreate(attemptSig);
     setBusyId(p.id);
     setError(null);
     setMsg(null);
     const res = await reviewDeliveryPartner(supabase, {
       partnerId: p.id,
       action,
-      note: (noteById[p.id] ?? '').trim() || undefined,
-      homeHubId: hubById[p.id] || undefined,
+      note: note || undefined,
+      homeHubId: hubId || undefined,
+      idempotencyKey,
     });
     setBusyId(null);
     if (res.error) {
       setError(res.error);
       return;
     }
+    idempotencyKeysRef.current.complete(attemptSig);
     setNoteById((prev) => ({ ...prev, [p.id]: '' }));
-    setMsg(`Partner ${p.partner_code} updated via review_delivery_partner (${action}).`);
+    const replaySuffix = res.data?.replayed ? ' (replayed — no duplicate created)' : '';
+    setMsg(`Partner ${p.partner_code} updated via review_delivery_partner (${action})${replaySuffix}.`);
     await load();
   }
 
-  async function actDoc(doc: PartnerDocumentRow, action: 'approve' | 'reject') {
+  async function actDoc(doc: PartnerDocumentRow, action: 'approve' | 'reject' | 'more_info') {
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return;
+    const note = (docNoteById[doc.id] ?? '').trim();
+    if ((action === 'reject' || action === 'more_info') && note.length < 5) {
+      setError(`Provide a clear note (min 5 characters) for ${action}.`);
+      return;
+    }
+    const attemptSig = `review_partner_document:${doc.id}:${action}:${note}`;
+    const idempotencyKey = idempotencyKeysRef.current.getOrCreate(attemptSig);
     setBusyId(doc.id);
     setError(null);
     setMsg(null);
     const res = await reviewPartnerDocument(supabase, {
       documentId: doc.id,
       action,
-      note: (docNoteById[doc.id] ?? '').trim() || undefined,
+      note: note || undefined,
+      idempotencyKey,
     });
     setBusyId(null);
     if (res.error) {
       setError(res.error);
       return;
     }
+    idempotencyKeysRef.current.complete(attemptSig);
     setDocNoteById((prev) => ({ ...prev, [doc.id]: '' }));
-    setMsg(`Document ${doc.document_type} v${doc.version} marked ${action}.`);
+    const replaySuffix = res.data?.replayed ? ' (replayed — no duplicate created)' : '';
+    setMsg(`Document ${doc.document_type} v${doc.version} marked ${action}${replaySuffix}.`);
     await load();
   }
 
@@ -304,7 +323,7 @@ export function AdminPartnerReviewPanel() {
                           {d.status !== 'approved' && (
                             <div className="flex gap-1.5">
                               <input
-                                placeholder="Reason (min 5 chars to reject)"
+                                placeholder="Reason / note (min 5 chars for reject or more info)"
                                 value={docNoteById[d.id] ?? ''}
                                 onChange={(e) => setDocNoteById((prev) => ({ ...prev, [d.id]: e.target.value }))}
                                 className="flex-1 rounded border border-white/15 bg-plaz-navy-950/80 px-2 py-1 text-white"
@@ -315,7 +334,15 @@ export function AdminPartnerReviewPanel() {
                                 onClick={() => void actDoc(d, 'approve')}
                                 className="rounded bg-emerald-600 px-2 py-1 text-white hover:bg-emerald-500 disabled:opacity-40"
                               >
-                                Approve
+                                {busyId === d.id ? 'Working...' : 'Approve'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === d.id}
+                                onClick={() => void actDoc(d, 'more_info')}
+                                className="rounded border border-amber-400/30 bg-amber-500/15 px-2 py-1 text-amber-100 hover:bg-amber-500/25 disabled:opacity-50"
+                              >
+                                More Info
                               </button>
                               <button
                                 type="button"

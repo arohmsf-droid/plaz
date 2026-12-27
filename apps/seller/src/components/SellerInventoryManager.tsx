@@ -99,8 +99,18 @@ export function SellerInventoryManager() {
     const supabase = createBrowserSupabaseClient();
     if (!supabase) return;
     const mode = modeDraft[productId] ?? 'set';
-    const quantity = Math.floor(Number(qtyDraft[productId]));
-    const threshold = Math.floor(Number(thresholdDraft[productId] ?? 5));
+    const rawQty = Number(qtyDraft[productId]);
+    const rawThreshold = Number(thresholdDraft[productId] ?? 5);
+    if (!Number.isFinite(rawQty) || rawQty < 0 || !Number.isInteger(rawQty)) {
+      setError('Quantity must be a non-negative whole number.');
+      return;
+    }
+    if (!Number.isFinite(rawThreshold) || rawThreshold < 0 || !Number.isInteger(rawThreshold)) {
+      setError('Low-stock threshold must be a non-negative whole number.');
+      return;
+    }
+    const quantity = rawQty;
+    const threshold = rawThreshold;
     const reason = (reasonDraft[productId] ?? '').trim() || undefined;
     setSavingId(productId);
     setError(null);
@@ -121,6 +131,29 @@ export function SellerInventoryManager() {
     setMsg(
       `Inventory updated atomically (${mode}: available=${res.data?.available_quantity}, net=${res.data?.net_available}).`,
     );
+    await load();
+  }
+
+  async function markOutOfStock(productId: string) {
+    if (savingId) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setSavingId(productId);
+    setError(null);
+    setMsg(null);
+    const res = await adjustSellerInventory(supabase, {
+      productId,
+      mode: 'set',
+      quantity: 0,
+      lowStockThreshold: Math.max(0, Math.floor(Number(thresholdDraft[productId] ?? 5))),
+      reason: 'Marked out of stock by seller',
+    });
+    setSavingId(null);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+    setMsg('Product marked out of stock (recorded in inventory movements).');
     await load();
   }
 
@@ -277,6 +310,16 @@ export function SellerInventoryManager() {
                     >
                       <Save className="h-3.5 w-3.5" /> Apply
                     </button>
+                    {!isOut && (
+                      <button
+                        type="button"
+                        disabled={savingId === p.id}
+                        onClick={() => void markOutOfStock(p.id)}
+                        className="rounded border border-rose-400/30 bg-rose-500/15 px-2.5 py-1 font-medium text-rose-100 hover:bg-rose-500/25 disabled:opacity-50"
+                      >
+                        Mark Out of Stock
+                      </button>
+                    )}
                   </div>
                 </div>
               );

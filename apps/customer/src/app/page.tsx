@@ -1,33 +1,7 @@
 import Link from 'next/link';
 import { BadgeCheck, FlaskConical, Leaf, MapPinCheck, ShieldCheck, Truck } from 'lucide-react';
 import { isSupabaseConfigured } from '@plaz/api';
-
-const CATEGORIES = [
-  {
-    slug: 'snacks',
-    name: 'Snacks',
-    desc: 'Small-batch savory and sweet snacks with documented ingredients.',
-    tag: 'FSSAI Verified Sellers',
-  },
-  {
-    slug: 'dairy',
-    name: 'Dairy',
-    desc: 'Milk, curd, ghee & paneer moved through cold-chain hubs.',
-    tag: 'Cold-Chain Handled',
-  },
-  {
-    slug: 'meat',
-    name: 'Meat',
-    desc: 'Hygienically processed meat & poultry with strict inspection records.',
-    tag: 'Hygiene & FSSAI Checked',
-  },
-  {
-    slug: 'fruits-and-vegetables',
-    name: 'Fruits & Vegetables',
-    desc: 'Fresh local produce with supplier traceability (no unverified organic claims).',
-    tag: 'Origin Traceable',
-  },
-];
+import { CustomerProductCatalogExplorer } from '@/components/CustomerProductCatalogExplorer';
 
 export default function CustomerHomePage() {
   const connected = isSupabaseConfigured();
@@ -55,37 +29,16 @@ export default function CustomerHomePage() {
               Browse Categories
             </Link>
             <Link
-              href="/subscriptions"
+              href="/support"
               className="rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-white/10"
             >
-              Product Subscriptions
+              Customer Support
             </Link>
           </div>
         </div>
       </section>
 
-      <section>
-        <h2 className="mb-4 text-lg font-semibold text-white">Shop Core Categories</h2>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {CATEGORIES.map((cat) => (
-            <Link
-              key={cat.slug}
-              href={`/categories/${cat.slug}`}
-              className="plaz-panel group flex flex-col justify-between p-5 transition hover:border-sky-400/45"
-            >
-              <div>
-                <div className="text-base font-semibold text-white group-hover:text-sky-200">
-                  {cat.name}
-                </div>
-                <p className="mt-2 text-xs leading-relaxed text-slate-400">{cat.desc}</p>
-              </div>
-              <span className="mt-4 inline-flex w-fit rounded bg-blue-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-300">
-                {cat.tag}
-              </span>
-            </Link>
-          ))}
-        </div>
-      </section>
+      <CustomerProductCatalogExplorer />
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[

@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FileUp, ShieldCheck, X } from 'lucide-react';
 import type { PlazStorageBucket, SellerMediaCategory } from '@plaz/types';
 import {
@@ -10,17 +10,20 @@ import {
 } from '@plaz/validation';
 import {
   createBrowserSupabaseClient,
+  fetchSellerOwnProducts,
   isSupabaseConfigured,
   uploadMediaWithRetry,
+  type SellerProductRow,
 } from '@plaz/api';
 
 interface MediaUploaderProps {
   mode: 'identity_doc' | 'regulatory_doc' | 'lab_report' | 'seller_media' | 'product_staging';
   title: string;
   allowPdf: boolean;
+  initialProductId?: string;
 }
 
-export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
+export function MediaUploader({ mode, title, allowPdf, initialProductId = '' }: MediaUploaderProps) {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -35,13 +38,34 @@ export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
   const [certScope, setCertScope] = useState('');
   const [replacesDocumentId, setReplacesDocumentId] = useState('');
   const [nextVersion, setNextVersion] = useState(1);
-  const [productId, setProductId] = useState('');
+  const [productId, setProductId] = useState(initialProductId);
+  const [sellerProducts, setSellerProducts] = useState<SellerProductRow[]>([]);
   const [batchId, setBatchId] = useState('');
   const [sampleLabel, setSampleLabel] = useState('');
   const [mediaCategory, setMediaCategory] = useState<SellerMediaCategory>('farm');
   const [imageRole, setImageRole] = useState<'gallery' | 'packaging_label' | 'verification'>('gallery');
 
   const abortRef = useRef<AbortController | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setProductId(initialProductId);
+  }, [initialProductId]);
+
+  useEffect(() => {
+    if ((mode !== 'product_staging' && mode !== 'lab_report') || !isSupabaseConfigured()) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    void fetchSellerOwnProducts(supabase).then((res) => {
+      if (!res.error && res.data) {
+        setSellerProducts(res.data);
+        const firstId = res.data[0]?.id;
+        if (!initialProductId && firstId) {
+          setProductId((prev) => prev || firstId);
+        }
+      }
+    });
+  }, [mode, initialProductId]);
 
   const bucket: PlazStorageBucket =
     mode === 'identity_doc'
@@ -218,10 +242,17 @@ export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
 
     setBusy(false);
     if (!res.ok) {
-      setErrorMsg(res.error ?? 'Upload failed.');
+      setErrorMsg(
+        res.error ??
+          `Upload validation did not pass (status: ${res.scanStatus ?? 'scan_failed'}). Image remains non-public until validated clean.`,
+      );
     } else {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+      setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       setStatusMsg(
-        `Uploaded securely to "${bucket}" (UUID path). Malware scan status: ${res.scanStatus}. Files remain quarantined until clean.`,
+        `Uploaded securely to "${bucket}". Malware scan status: ${res.scanStatus}. Files remain private until Admin approval.`,
       );
     }
   }
@@ -312,7 +343,21 @@ export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
         )}
 
         {(mode === 'lab_report' || mode === 'product_staging') && (
-          <input placeholder="Product UUID" value={productId} onChange={(e) => setProductId(e.target.value)} className="rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-xs text-white" />
+          <select
+            aria-label="Select Product"
+            value={productId}
+            onChange={(e) => setProductId(e.target.value)}
+            className="rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-xs text-white"
+          >
+            <option value="">
+              {sellerProducts.length === 0 ? 'Create a product first' : 'Select a product...'}
+            </option>
+            {sellerProducts.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.sku})
+              </option>
+            ))}
+          </select>
         )}
 
         {mode === 'lab_report' && (
@@ -323,6 +368,7 @@ export function MediaUploader({ mode, title, allowPdf }: MediaUploaderProps) {
         )}
 
         <input
+          ref={fileInputRef}
           type="file"
           accept={allowPdf ? '.pdf,image/jpeg,image/png,image/webp' : 'image/jpeg,image/png,image/webp'}
           onChange={(e) => handleFileChange(e.target.files?.[0] ?? null)}

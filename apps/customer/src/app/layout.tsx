@@ -58,6 +58,47 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <CustomerAuthNav />
             </div>
           </div>
+          <nav
+            aria-label="Mobile navigation"
+            className="flex items-center gap-2.5 overflow-x-auto overscroll-x-contain scroll-smooth border-t border-white/10 px-2.5 py-2 text-[11px] font-medium text-slate-300 touch-pan-x sm:gap-4 sm:px-4 sm:text-xs lg:hidden"
+          >
+            <Link
+              href="/"
+              className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            >
+              Discover
+            </Link>
+            <Link
+              href="/orders"
+              className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            >
+              Orders
+            </Link>
+            <Link
+              href="/subscriptions"
+              className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            >
+              Subscriptions
+            </Link>
+            <Link
+              href="/addresses"
+              className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            >
+              Addresses
+            </Link>
+            <Link
+              href="/support"
+              className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            >
+              Support
+            </Link>
+            <Link
+              href="/knowledge"
+              className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+            >
+              Guidance
+            </Link>
+          </nav>
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">{children}</main>

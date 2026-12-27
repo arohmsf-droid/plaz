@@ -115,8 +115,14 @@ export function AdminProductApprovalPanel() {
                   </span>
                 </div>
               </div>
+              {r.material_change_note && (
+                <div className="rounded border border-amber-400/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-100">
+                  Review / change note: {r.material_change_note}
+                </div>
+              )}
               <div className="flex flex-col gap-2 sm:flex-row">
                 <input
+                  aria-label={`Review reason for ${r.name}`}
                   placeholder="Review reason / correction note (required for reject or re-review)"
                   value={noteById[r.id] ?? ''}
                   onChange={(e) => setNoteById((prev) => ({ ...prev, [r.id]: e.target.value }))}

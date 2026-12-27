@@ -15,6 +15,8 @@ import {
 } from '@plaz/api';
 
 export function NotificationBell() {
+  const [authResolved, setAuthResolved] = useState(false);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationItemView[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -23,11 +25,28 @@ export function NotificationBell() {
   const [markingAll, setMarkingAll] = useState(false);
 
   const load = useCallback(async () => {
-    if (!isSupabaseConfigured()) return;
+    if (!isSupabaseConfigured()) {
+      setIsAuthenticated(false);
+      setAuthResolved(true);
+      return;
+    }
     const supabase = createBrowserSupabaseClient();
-    if (!supabase) return;
-    const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) return;
+    if (!supabase) {
+      setIsAuthenticated(false);
+      setAuthResolved(true);
+      return;
+    }
+    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    if (userErr || !userData.user) {
+      setIsAuthenticated(false);
+      setAuthResolved(true);
+      setItems([]);
+      setUnreadCount(0);
+      setOpen(false);
+      return;
+    }
+    setIsAuthenticated(true);
+    setAuthResolved(true);
     setLoading(true);
     setError(null);
     const res = await fetchNotificationsForRole(supabase, 'partner', 30);
@@ -41,13 +60,38 @@ export function NotificationBell() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     void load();
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') {
         void load();
       }
     }, 60_000);
-    return () => clearInterval(timer);
+
+    const supabase = isSupabaseConfigured() ? createBrowserSupabaseClient() : null;
+    const subscription = supabase
+      ? supabase.auth.onAuthStateChange((_event, session) => {
+          if (!active) return;
+          if (!session?.user) {
+            setIsAuthenticated(false);
+            setAuthResolved(true);
+            setItems([]);
+            setUnreadCount(0);
+            setOpen(false);
+            setError(null);
+          } else {
+            setIsAuthenticated(true);
+            setAuthResolved(true);
+            void load();
+          }
+        }).data.subscription
+      : null;
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+      subscription?.unsubscribe();
+    };
   }, [load]);
 
   async function handleMarkRead(id: string) {
@@ -81,6 +125,8 @@ export function NotificationBell() {
     }
     setMarkingAll(false);
   }
+
+  if (!authResolved || !isAuthenticated) return null;
 
   return (
     <div className="relative">

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { Eye, EyeOff } from 'lucide-react';
 import {
   createBrowserSupabaseClient,
   isSupabaseConfigured,
@@ -16,10 +17,33 @@ interface HubOption {
   name: string;
 }
 
+function mapAuthErrorMessage(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes('rate limit') || lower.includes('over_email_send_rate_limit')) {
+    return 'Too many verification emails have been requested. Please wait before trying again.';
+  }
+  if (lower.includes('already registered') || lower.includes('already exists')) {
+    return 'An account with this email may already exist. Please sign in or use account recovery.';
+  }
+  if (lower.includes('invalid email') || lower.includes('email_address_invalid')) {
+    return 'Enter a valid email address.';
+  }
+  if (lower.includes('weak password') || lower.includes('password should be') || lower.includes('password must')) {
+    return 'Your password must meet the minimum requirements.';
+  }
+  if (lower.includes('failed to fetch') || lower.includes('network')) {
+    return 'Unable to connect. Please check your connection and try again.';
+  }
+  return raw;
+}
+
 export default function PartnerRegisterPage() {
   const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const [signedInEmail, setSignedInEmail] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authMsg, setAuthMsg] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
   const [hubs, setHubs] = useState<HubOption[]>([]);
@@ -37,6 +61,7 @@ export default function PartnerRegisterPage() {
   });
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const [kycRefreshKey, setKycRefreshKey] = useState(0);
 
   useEffect(() => {
     if (!isSupabaseConfigured()) return;
@@ -44,6 +69,7 @@ export default function PartnerRegisterPage() {
     if (!supabase) return;
     void supabase.auth.getUser().then(({ data }) => {
       setAuthUserId(data.user?.id ?? null);
+      setSignedInEmail(data.user?.email ?? null);
     });
     void supabase
       .from('collection_hubs')
@@ -54,6 +80,18 @@ export default function PartnerRegisterPage() {
         if (data) setHubs(data as HubOption[]);
       });
   }, []);
+
+  async function onSignOut() {
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+    setSigningOut(true);
+    setAuthMsg(null);
+    await supabase.auth.signOut();
+    setSigningOut(false);
+    setAuthUserId(null);
+    setSignedInEmail(null);
+    setKycRefreshKey((k) => k + 1);
+  }
 
   async function onSignUp(e: FormEvent) {
     e.preventDefault();
@@ -75,18 +113,20 @@ export default function PartnerRegisterPage() {
     });
     setAuthBusy(false);
     if (error) {
-      setAuthMsg({ type: 'err', msg: error.message });
+      setAuthMsg({ type: 'err', msg: mapAuthErrorMessage(error.message) });
       return;
     }
     if (data.user?.identities && data.user.identities.length === 0) {
       setAuthMsg({
         type: 'err',
-        msg: 'An account with this email already exists. Please sign in instead.',
+        msg: 'An account with this email may already exist. Please sign in or use account recovery.',
       });
       return;
     }
     if (data.session?.user) {
       setAuthUserId(data.session.user.id);
+      setSignedInEmail(data.session.user.email ?? authEmail.trim());
+      setKycRefreshKey((k) => k + 1);
       setAuthMsg({ type: 'ok', msg: 'Account created and signed in. Complete your partner application below.' });
     } else {
       setAuthMsg({
@@ -133,6 +173,7 @@ export default function PartnerRegisterPage() {
       type: 'ok',
       msg: `Partner application ${res.data.partner_code} created with status PENDING. Upload mandatory KYC documents below for Admin review.`,
     });
+    setKycRefreshKey((k) => k + 1);
   }
 
   return (
@@ -147,7 +188,22 @@ export default function PartnerRegisterPage() {
           numbers are masked before storage; upload KYC evidence privately below.
         </p>
 
-        {!authUserId && (
+        {authUserId ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded border border-amber-400/35 bg-amber-500/10 p-3.5 text-xs text-amber-100">
+            <span>
+              You are currently signed in as <strong>{signedInEmail ?? 'an active account'}</strong>.
+              Sign out to register a different account.
+            </span>
+            <button
+              type="button"
+              onClick={onSignOut}
+              disabled={signingOut}
+              className="rounded border border-amber-300/40 bg-amber-500/20 px-3 py-1.5 font-semibold text-amber-50 hover:bg-amber-500/30 disabled:opacity-50"
+            >
+              {signingOut ? 'Signing out...' : 'Sign Out'}
+            </button>
+          </div>
+        ) : (
           <form onSubmit={onSignUp} className="mt-4 space-y-3 rounded border border-white/10 bg-plaz-navy-950/60 p-4 text-xs">
             <div className="font-semibold text-white">Step 1: Create Partner Account</div>
             <p className="text-slate-400">
@@ -177,15 +233,25 @@ export default function PartnerRegisterPage() {
                 onChange={(e) => setAuthEmail(e.target.value)}
                 className="rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-white"
               />
-              <input
-                type="password"
-                required
-                minLength={8}
-                placeholder="Password (min 8 chars)"
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                className="rounded border border-white/15 bg-plaz-navy-950/70 px-3 py-2 text-white"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  placeholder="Password (min 8 chars)"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  className="w-full rounded border border-white/15 bg-plaz-navy-950/70 py-2 pl-3 pr-10 text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-white focus:outline-none focus:ring-1 focus:ring-sky-400"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
             <button
               type="submit"
@@ -196,6 +262,11 @@ export default function PartnerRegisterPage() {
             </button>
           </form>
         )}
+
+        <div className="mt-4 rounded border border-white/10 bg-plaz-navy-950/40 p-3 text-xs text-slate-300">
+          <strong>KYC &amp; Approval Note:</strong> Mandatory KYC document approval requires
+          successful malware scanning (<code>clean</code> status) before Admin activation.
+        </div>
 
         {status && (
           <div
@@ -328,7 +399,7 @@ export default function PartnerRegisterPage() {
         </form>
       </div>
 
-      <PartnerKycPanel />
+      <PartnerKycPanel refreshKey={kycRefreshKey} />
     </main>
   );
 }

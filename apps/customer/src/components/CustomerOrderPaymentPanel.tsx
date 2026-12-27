@@ -63,11 +63,12 @@ export function CustomerOrderPaymentPanel({ orderId, orderStatus, payment, onRef
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [idemKey, setIdemKey] = useState(() => `cust_${orderId.slice(0, 8)}_${Date.now()}`);
 
+  const effectiveExpiresAt = expiresAt ?? payment?.expires_at ?? null;
   const effectiveStatus = serverPaymentStatus ?? payment?.status ?? null;
   const isExpired =
     effectiveStatus === 'initiated' &&
-    expiresAt !== null &&
-    new Date(expiresAt).getTime() <= Date.now();
+    effectiveExpiresAt !== null &&
+    new Date(effectiveExpiresAt).getTime() <= Date.now();
   const isPaid =
     effectiveStatus === 'captured' ||
     effectiveStatus === 'partially_refunded' ||

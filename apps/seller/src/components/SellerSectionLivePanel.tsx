@@ -124,7 +124,7 @@ export function SellerSectionLivePanel({ section }: Props) {
                   <div>
                     <div className="font-medium text-white">{s.settlement_number}</div>
                     <div className="text-[11px] text-slate-400">
-                      {s.period_start} → {s.period_end} · Refunds: ₹{Number(s.refunds_deducted_inr).toFixed(2)}
+                      {s.period_start} → {s.period_end} · Gross: ₹{Number(s.gross_order_value_inr ?? 0).toFixed(2)} · Commission: ₹{Number(s.commissions_inr ?? 0).toFixed(2)} · Fee: ₹{Number(s.seller_platform_fees_inr ?? 0).toFixed(2)} · Delivery share: ₹{Number(s.seller_delivery_shares_inr ?? 0).toFixed(2)} · Refunds: ₹{Number(s.refunds_deducted_inr).toFixed(2)}
                     </div>
                     {s.hold_reason && (
                       <div className="text-[11px] text-amber-300">Hold reason: {s.hold_reason}</div>

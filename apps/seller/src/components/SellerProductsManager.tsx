@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, PackagePlus, Pencil, Power, RefreshCw, ShieldAlert } from 'lucide-react';
+import { CheckCircle2, ImagePlus, PackagePlus, Pencil, Power, RefreshCw, ShieldAlert } from 'lucide-react';
 import {
   createBrowserSupabaseClient,
   createSellerProduct,
@@ -13,6 +13,7 @@ import {
   type SellerProductInput,
   type SellerProductRow,
 } from '@plaz/api';
+import { MediaUploader } from './MediaUploader';
 
 interface CategoryOption {
   id: string;
@@ -63,6 +64,8 @@ export function SellerProductsManager() {
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingApproved, setEditingApproved] = useState(false);
+  const [imageProductId, setImageProductId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'approved' | 'pending' | 'rejected' | 'paused'>('all');
   const [form, setForm] = useState(EMPTY_FORM);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -480,8 +483,56 @@ export function SellerProductsManager() {
           No products created yet. Click <strong>New Product</strong> to submit your first item for Admin review.
         </div>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
-          {products.map((p) => (
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {(['all', 'approved', 'pending', 'rejected', 'paused'] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setStatusFilter(f)}
+                className={`rounded-full border px-2.5 py-0.5 capitalize ${
+                  statusFilter === f
+                    ? 'border-sky-400/40 bg-sky-500/20 text-sky-100'
+                    : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
+          {imageProductId && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs text-slate-300">
+                <span>
+                  Inline Image Upload for{' '}
+                  <strong className="text-white">
+                    {products.find((x) => x.id === imageProductId)?.name ?? 'Selected Product'}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setImageProductId(null)}
+                  className="text-sky-300 hover:underline"
+                >
+                  Close
+                </button>
+              </div>
+              <MediaUploader
+                mode="product_staging"
+                title="Product Image Upload (Staging & Malware Scan)"
+                allowPdf={false}
+                initialProductId={imageProductId}
+              />
+            </div>
+          )}
+          <div className="grid gap-3 md:grid-cols-2">
+          {products
+            .filter((p) => {
+              if (statusFilter === 'all') return true;
+              if (statusFilter === 'paused') return !p.is_active;
+              return p.approval_status === statusFilter;
+            })
+            .map((p) => (
             <div key={p.id} className="plaz-panel space-y-3 p-4 text-xs">
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -526,6 +577,14 @@ export function SellerProductsManager() {
                 </button>
                 <button
                   type="button"
+                  disabled={saving}
+                  onClick={() => setImageProductId(p.id)}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/20"
+                >
+                  <ImagePlus className="h-3 w-3" /> Images
+                </button>
+                <button
+                  type="button"
                   disabled={saving || (!p.is_active && p.approval_status !== 'approved')}
                   onClick={() => void handleToggleActive(p)}
                   title={p.approval_status !== 'approved' ? 'Admin approval required before activating' : ''}
@@ -536,6 +595,7 @@ export function SellerProductsManager() {
               </div>
             </div>
           ))}
+          </div>
         </div>
       )}
     </div>

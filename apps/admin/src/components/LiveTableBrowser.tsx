@@ -53,19 +53,12 @@ export function LiveTableBrowser({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tableName]);
 
-  async function updateRowStatus(id: string, nextStatus: string) {
-    if (!allowStatusAction) return;
-    const supabase = createBrowserSupabaseClient();
-    if (!supabase) return;
-    const { error: updErr } = await supabase
-      .from(tableName)
-      .update({ [allowStatusAction.column]: nextStatus })
-      .eq('id', id);
-    if (updErr) {
-      setError(updErr.message);
-      return;
-    }
-    await load();
+  async function updateRowStatus(_id: string, _nextStatus: string) {
+    // F46C1-P1-11: Direct table status mutations bypass review notes, scan_status gates,
+    // and audited SECURITY DEFINER RPCs. Direct writes are disabled in LiveTableBrowser.
+    setError(
+      'Direct status updates are disabled here. Use the dedicated audited review workflow for this entity.',
+    );
   }
 
   function exportCsv() {

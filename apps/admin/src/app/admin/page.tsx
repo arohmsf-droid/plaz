@@ -27,14 +27,14 @@ const LOGISTICS_STEPS = [
 ];
 
 const PHASE_STATUS = [
-  { phase: 'Phase 1', title: 'Foundation & Admin Shell', status: 'Active Deliverable', done: true },
-  { phase: 'Phase 2', title: 'Admin CRUD & Verification Engine', status: 'Awaiting Approval', done: false },
-  { phase: 'Phase 3', title: 'Seller Application', status: 'Planned', done: false },
-  { phase: 'Phase 4', title: 'Customer Application', status: 'Planned', done: false },
-  { phase: 'Phase 5', title: 'Logistics & Hub Operations UI', status: 'Planned', done: false },
-  { phase: 'Phase 6', title: 'Commercial, Fees & Settlements', status: 'Planned', done: false },
-  { phase: 'Phase 7', title: 'Delivery Mobile App (Expo)', status: 'Planned', done: false },
-  { phase: 'Phase 8', title: 'Security, Testing & Launch', status: 'Planned', done: false },
+  { phase: 'Phase 1', title: 'Foundation & Admin Shell', status: 'Complete', done: true },
+  { phase: 'Phase 2', title: 'Admin CRUD & Verification Engine', status: 'Implemented Locally', done: true },
+  { phase: 'Phase 3', title: 'Seller Application', status: 'Implemented Locally', done: true },
+  { phase: 'Phase 4', title: 'Customer Application', status: 'Implemented Locally', done: true },
+  { phase: 'Phase 5', title: 'Logistics & Hub Operations UI', status: 'Implemented Locally', done: true },
+  { phase: 'Phase 6', title: 'Commercial, Fees & Settlements', status: 'In Progress', done: false },
+  { phase: 'Phase 7', title: 'Delivery Mobile App (Expo)', status: 'Device Hardening Pending', done: false },
+  { phase: 'Phase 8', title: 'Security, Testing & Launch', status: 'Staging Release Prep', done: false },
 ];
 
 export default function AdminDashboardPage() {
@@ -47,7 +47,7 @@ export default function AdminDashboardPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-white">Executive Dashboard</h1>
           <p className="mt-1 text-sm text-slate-400">
-            PLAZ Marketplace infrastructure status, compliance posture, and Phase 1 foundation.
+            PLAZ Marketplace operations, compliance posture, and staging release status.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
