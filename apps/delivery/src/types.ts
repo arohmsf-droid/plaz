@@ -113,11 +113,13 @@ export interface GpsCoordinates {
   capturedAt?: string;
 }
 
+export type EvidenceScanStatus = 'pending' | 'clean' | 'quarantined' | 'scan_failed';
+
 export interface EvidenceUploadResult {
   ok: boolean;
   evidenceId?: string;
   storagePath?: string;
-  scanStatus?: 'pending' | 'clean' | 'infected' | 'failed';
+  scanStatus?: EvidenceScanStatus;
   sha256Checksum?: string | null;
   message: string;
 }

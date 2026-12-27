@@ -17,7 +17,7 @@ interface BarcodeScannerModalProps {
   onTrackingScanned: (trackingNumber: string) => void;
 }
 
-const SUPPORTED_BARCODE_TYPES = ['qr', 'code128', 'code39', 'ean13', 'ean8'] as const;
+const SUPPORTED_BARCODE_TYPES = ['qr', 'code128', 'code39'] as const;
 
 export function BarcodeScannerModal({
   visible,

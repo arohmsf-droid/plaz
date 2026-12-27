@@ -1,5 +1,5 @@
 import { deliverySupabase } from './supabase';
-import type { EvidenceUploadResult } from '../types';
+import type { EvidenceScanStatus, EvidenceUploadResult } from '../types';
 
 export const ALLOWED_DELIVERY_MIMES = [
   'image/jpeg',
@@ -79,10 +79,35 @@ export function validateDeliveryEvidenceMeta(params: {
 }
 
 /**
- * Uploads evidence to private `order-evidence` bucket, triggers fail-closed
- * `media-validate-upload` (ClamAV), and records metadata in `public.order_evidence`.
+ * Normalizes `media-validate-upload` response status strictly (fail-closed).
+ * Backend contract returns `clean`, `quarantined`, or `scan_failed` (plus `checksum`).
+ */
+export function resolveEvidenceScanStatus(
+  scanData: { scanStatus?: unknown } | null | undefined,
+  scanErr: unknown,
+): EvidenceScanStatus {
+  const raw = typeof scanData?.scanStatus === 'string' ? scanData.scanStatus.trim() : '';
+  if (raw === 'quarantined') return 'quarantined';
+  if (scanErr) {
+    // Handle HTTP 422 quarantined responses where supabase.functions.invoke puts error payload in scanErr
+    const errObj = scanErr as { status?: number; context?: { status?: number }; message?: string } | null;
+    const status = errObj?.status ?? errObj?.context?.status;
+    if (status === 422 || /quarantin/i.test(errObj?.message ?? '')) {
+      return 'quarantined';
+    }
+    return 'scan_failed';
+  }
+  if (raw === 'clean' || raw === 'scan_failed' || raw === 'pending') return raw;
+  return 'scan_failed';
+}
+
+/**
+ * Uploads evidence to private `order-evidence` bucket, inserts the `public.order_evidence`
+ * row FIRST with `scan_status: 'pending'` (so the server-side Edge Function can update it),
+ * then invokes fail-closed `media-validate-upload` (ClamAV).
  *
- * Returns `scanStatus: 'clean'` ONLY when the server scanner explicitly confirms it.
+ * Retries with the same `evidenceId` and `storage_path` are idempotent and will not
+ * insert duplicate rows. Returns `ok: true` ONLY when the server confirms `clean`.
  */
 export async function uploadDeliveryEvidence(params: {
   orderId: string;
@@ -119,28 +144,41 @@ export async function uploadDeliveryEvidence(params: {
           ? 'webp'
           : 'jpg';
   const path = buildOrderEvidencePath(params.orderId, params.stage, params.evidenceId, ext);
-  const blob = await (await fetch(params.uri)).blob();
+  let uploadPayload: Uint8Array | Blob;
+  try {
+    const fileRes = await fetch(params.uri);
+    if (fileRes.ok === false) {
+      return { ok: false, message: `Unable to read captured file (HTTP ${fileRes.status}).` };
+    }
+    if (typeof fileRes.arrayBuffer === 'function') {
+      const bytes = new Uint8Array(await fileRes.arrayBuffer());
+      if (bytes.byteLength === 0) {
+        return { ok: false, message: 'Captured file is empty (0 bytes).' };
+      }
+      uploadPayload = bytes;
+    } else {
+      uploadPayload = await fileRes.blob();
+    }
+  } catch (readErr) {
+    return {
+      ok: false,
+      message: readErr instanceof Error ? readErr.message : 'Failed to read captured file bytes.',
+    };
+  }
 
   const { error: upErr } = await deliverySupabase.storage
     .from('order-evidence')
-    .upload(path, blob, { contentType: params.mimeType, upsert: false });
+    .upload(path, uploadPayload, { contentType: params.mimeType, upsert: false });
 
-  if (upErr) return { ok: false, message: upErr.message };
+  // Allow idempotent retry if the exact object already exists; fail on any other upload error.
+  const isDuplicateObject =
+    Boolean(upErr?.message) && /already exists|duplicate/i.test(upErr?.message ?? '');
+  if (upErr && !isDuplicateObject) {
+    return { ok: false, message: upErr.message };
+  }
 
-  const { data: scanData, error: scanErr } = await deliverySupabase.functions.invoke(
-    'media-validate-upload',
-    { body: { bucket: 'order-evidence', path, expectedMime: params.mimeType } },
-  );
-
-  // Fail closed: if scanner invocation fails or returns unexpected status, never treat as clean.
-  const rawScanStatus = scanErr ? 'failed' : String(scanData?.scanStatus ?? 'pending');
-  const scanStatus: 'pending' | 'clean' | 'infected' | 'failed' =
-    rawScanStatus === 'clean' || rawScanStatus === 'infected' || rawScanStatus === 'failed'
-      ? rawScanStatus
-      : 'pending';
-  const sha256Checksum =
-    typeof scanData?.sha256Checksum === 'string' ? scanData.sha256Checksum : null;
-
+  // Insert metadata row BEFORE invoking media-validate-upload so the Edge Function's
+  // service-role UPDATE (`WHERE storage_path = path`) persists scan_status & sha256_checksum.
   const { error: rowErr } = await deliverySupabase.from('order_evidence').insert({
     id: params.evidenceId,
     order_id: params.orderId.trim(),
@@ -151,24 +189,76 @@ export async function uploadDeliveryEvidence(params: {
     storage_path: path,
     mime_type: params.mimeType,
     file_size_bytes: params.sizeBytes,
-    sha256_checksum: sha256Checksum,
-    scan_status: scanStatus,
+    sha256_checksum: null,
+    scan_status: 'pending',
     notes: params.notes?.trim() || null,
     customer_visible: params.stage === 'delivery_pod',
     uploaded_by: params.uploadedBy,
   });
 
   if (rowErr) {
-    return {
-      ok: false,
-      storagePath: path,
-      scanStatus,
-      message: `File uploaded but metadata insert failed: ${rowErr.message}`,
-    };
+    const isDuplicateRow =
+      rowErr.code === '23505' || /duplicate key|already exists/i.test(rowErr.message);
+    if (!isDuplicateRow) {
+      // Remove orphaned object we just uploaded (best effort).
+      if (!isDuplicateObject) {
+        await deliverySupabase.storage.from('order-evidence').remove([path]);
+      }
+      return {
+        ok: false,
+        storagePath: path,
+        scanStatus: 'pending',
+        message: `Metadata insert failed before validation: ${rowErr.message}`,
+      };
+    }
+
+    // Verify existing row matches the caller/order/path before re-running validation.
+    const { data: existing, error: fetchErr } = await deliverySupabase
+      .from('order_evidence')
+      .select('id, order_id, storage_path, uploaded_by')
+      .eq('id', params.evidenceId)
+      .maybeSingle();
+
+    if (
+      fetchErr ||
+      !existing ||
+      existing.order_id !== params.orderId.trim() ||
+      existing.storage_path !== path ||
+      existing.uploaded_by !== params.uploadedBy
+    ) {
+      return {
+        ok: false,
+        storagePath: path,
+        message: 'Duplicate evidence ID conflict: existing record does not match this upload.',
+      };
+    }
   }
 
+  const { data: scanData, error: scanErr } = await deliverySupabase.functions.invoke(
+    'media-validate-upload',
+    { body: { bucket: 'order-evidence', path, expectedMime: params.mimeType } },
+  );
+
+  // Fail closed: map strictly against backend contract (`clean` | `quarantined` | `scan_failed`).
+  const scanStatus = resolveEvidenceScanStatus(scanData, scanErr);
+  const sha256Checksum =
+    typeof scanData?.checksum === 'string'
+      ? scanData.checksum
+      : typeof scanData?.sha256Checksum === 'string'
+        ? scanData.sha256Checksum
+        : null;
+
+  const reason =
+    typeof scanData?.reason === 'string' && scanData.reason.trim()
+      ? scanData.reason.trim()
+      : typeof scanData?.error === 'string' && scanData.error.trim()
+        ? scanData.error.trim()
+        : scanErr && typeof scanErr === 'object' && 'message' in scanErr
+          ? String((scanErr as { message: unknown }).message)
+          : '';
+
   return {
-    ok: scanStatus === 'clean' || scanStatus === 'pending',
+    ok: scanStatus === 'clean',
     evidenceId: params.evidenceId,
     storagePath: path,
     scanStatus,
@@ -176,10 +266,10 @@ export async function uploadDeliveryEvidence(params: {
     message:
       scanStatus === 'clean'
         ? 'Evidence uploaded, scanned clean, and saved.'
-        : scanStatus === 'infected'
-          ? 'Evidence blocked: malware scanner flagged this file.'
-          : scanStatus === 'failed'
-            ? 'Evidence scan failed closed. POD submission blocked until clean scan.'
+        : scanStatus === 'quarantined'
+          ? `Evidence quarantined and blocked${reason ? `: ${reason}` : '.'}`
+          : scanStatus === 'scan_failed'
+            ? `Evidence scan failed closed. POD submission blocked until clean scan${reason ? `: ${reason}` : '.'}`
             : 'Evidence uploaded (scan pending). POD submission requires clean scan.',
   };
 }

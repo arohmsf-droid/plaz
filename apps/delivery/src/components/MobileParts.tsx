@@ -230,7 +230,7 @@ export function PodPhotoPreviewCard({
 }: {
   uri: string | null;
   sizeBytes: number;
-  scanStatus: 'pending' | 'clean' | 'infected' | 'failed' | null;
+  scanStatus: 'pending' | 'clean' | 'quarantined' | 'scan_failed' | null;
   uploading: boolean;
   disabled: boolean;
   onCapture: () => void;

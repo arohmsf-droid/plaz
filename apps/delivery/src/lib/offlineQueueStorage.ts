@@ -506,10 +506,14 @@ export function createOfflineQueueReplayCoordinator() {
           return baseSkip('Partner account is not active — offline replay blocked.');
         }
 
-        const { owned, quarantined } = partitionQueueForPartner(
+        const { owned } = partitionQueueForPartner(
           input.storedItems,
           input.userId,
           input.partnerId,
+        );
+        // Preserve other partners' queued items unmutated when writing back to shared-device storage.
+        const otherPartnerItems = input.storedItems.filter(
+          (item) => item.userId !== input.userId || item.partnerId !== input.partnerId,
         );
 
         const nextOwned: OfflineActionItem[] = [];
@@ -611,7 +615,7 @@ export function createOfflineQueueReplayCoordinator() {
           expiredCount,
           reconciliationCount,
           sessionExpired,
-          nextStoredItems: [...quarantined, ...nextOwned],
+          nextStoredItems: [...otherPartnerItems, ...nextOwned],
           messages,
         };
       } finally {

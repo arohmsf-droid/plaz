@@ -133,7 +133,7 @@ export default function App() {
   const [podPhotoMime, setPodPhotoMime] = useState<string>('image/jpeg');
   const [podPhotoSize, setPodPhotoSize] = useState<number>(0);
   const [podEvidenceId, setPodEvidenceId] = useState<string>('');
-  const [podScanStatus, setPodScanStatus] = useState<'pending' | 'clean' | 'infected' | 'failed' | null>(null);
+  const [podScanStatus, setPodScanStatus] = useState<'pending' | 'clean' | 'quarantined' | 'scan_failed' | null>(null);
   const [podGpsCoords, setPodGpsCoords] = useState<GpsCoordinates | null>(null);
   const [podGpsWarning, setPodGpsWarning] = useState<string | undefined>(undefined);
   const [podGpsError, setPodGpsError] = useState<string | undefined>(undefined);
@@ -615,7 +615,7 @@ export default function App() {
       });
       setPodMessage(up.message);
       if (up.evidenceId) setPodEvidenceId(up.evidenceId);
-      setPodScanStatus(up.scanStatus ?? 'failed');
+      setPodScanStatus(up.scanStatus ?? 'scan_failed');
     });
   }
 
