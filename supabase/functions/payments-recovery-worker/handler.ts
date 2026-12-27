@@ -57,11 +57,18 @@ export async function handlePaymentsRecoveryWorker(
     return new Response('Method Not Allowed', { status: 405, headers: corsHeaders });
   }
 
-  const cronSecret = deps.getEnv('CRON_SECRET') ?? '';
-  const providedCron = req.headers.get('x-cron-secret') ?? '';
+  const cronSecret = deps.getEnv('CRON_SECRET')?.trim() ?? '';
+  const providedCron = req.headers.get('x-cron-secret')?.trim() ?? '';
   const authHeader = req.headers.get('Authorization') ?? '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
 
-  let authorized = Boolean(cronSecret && providedCron && constantTimeEqual(cronSecret, providedCron));
+  let authorized = Boolean(
+    cronSecret &&
+      ((providedCron && constantTimeEqual(cronSecret, providedCron)) ||
+        (bearerToken && constantTimeEqual(cronSecret, bearerToken))),
+  );
   const adminClient = deps.createAdminClient();
 
   if (!authorized && authHeader && deps.authenticateUser) {

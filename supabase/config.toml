@@ -1,0 +1,70 @@
+# =============================================================================
+# PLAZ Supabase Edge Function Configuration (F12.46C2 — Version Controlled)
+# Prevents verify_jwt drift during `supabase functions deploy`.
+#
+# NOTE: Every function with verify_jwt = false MUST enforce strong auth inside
+# the handler (HMAC signature, constant-time CRON_SECRET, or scoped JWT).
+# =============================================================================
+
+[functions.payments-webhook]
+# Authenticated via constant-time raw-body HMAC-SHA256 (x-razorpay-signature)
+verify_jwt = false
+
+[functions.media-signed-url]
+# Allows unauthenticated reads ONLY for public `customer_disclosure` targets;
+# all private targets enforce JWT + role/ownership checks inside index.ts.
+verify_jwt = false
+
+[functions.payments-recovery-worker]
+# Authenticated inside handler via constant-time CRON_SECRET or admin JWT
+verify_jwt = false
+
+[functions.notifications-dispatch]
+# Authenticated inside handler via constant-time CRON_SECRET or admin JWT
+verify_jwt = false
+
+[functions.media-legal-erase-worker]
+# Authenticated inside handler via constant-time CRON_SECRET or super_admin JWT
+verify_jwt = false
+
+[functions.media-rescan-worker]
+# Authenticated inside handler via constant-time CRON_SECRET or admin JWT
+verify_jwt = false
+
+[functions.recovery-sweep]
+# Authenticated inside handler via constant-time CRON_SECRET or admin JWT
+verify_jwt = false
+
+[functions.verification-expiry-alerts]
+# Authenticated inside handler via constant-time CRON_SECRET or reviewer JWT
+verify_jwt = false
+
+[functions.media-validate-upload]
+verify_jwt = true
+
+[functions.media-promote-public]
+verify_jwt = true
+
+[functions.media-publish-disclosure]
+verify_jwt = true
+
+[functions.product-tag-revoke]
+verify_jwt = true
+
+[functions.offer-reserve-capacity]
+verify_jwt = true
+
+[functions.payments-create-order]
+verify_jwt = true
+
+[functions.payments-verify-callback]
+verify_jwt = true
+
+[functions.payments-status]
+verify_jwt = true
+
+[functions.refunds-process]
+verify_jwt = true
+
+[functions.settlements-generate]
+verify_jwt = true

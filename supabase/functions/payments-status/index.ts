@@ -4,13 +4,17 @@
 // Never trusts browser callback status; never exposes secrets or raw payloads.
 // =============================================================================
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.50.0';
-import { corsHeaders, handleCorsOptions } from '../_shared/cors.ts';
+import { getCorsHeaders, handleCorsOptions } from '../_shared/cors.ts';
+import { createSlidingWindowRateLimiter } from '../_shared/rate-limit.ts';
+
+const statusRateLimiter = createSlidingWindowRateLimiter(30, 60_000);
 
 Deno.serve(async (req) => {
   const preflight = handleCorsOptions(req);
   if (preflight) return preflight;
+  const headers = getCorsHeaders(req);
   if (req.method !== 'POST') {
-    return new Response('Method Not Allowed', { status: 405, headers: corsHeaders });
+    return new Response('Method Not Allowed', { status: 405, headers });
   }
 
   try {
@@ -18,7 +22,7 @@ Deno.serve(async (req) => {
     if (!authHeader) {
       return new Response(JSON.stringify({ error: 'Unauthorized' }), {
         status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...headers, 'Content-Type': 'application/json' },
       });
     }
 
@@ -36,15 +40,31 @@ Deno.serve(async (req) => {
     if (authErr || !user) {
       return new Response(JSON.stringify({ error: 'Unauthorized' }), {
         status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...headers, 'Content-Type': 'application/json' },
       });
     }
 
-    const body = (await req.json()) as { orderId?: string };
-    if (!body.orderId) {
+    const rl = statusRateLimiter.check(user.id);
+    if (!rl.allowed) {
+      return new Response(JSON.stringify({ error: 'Too many status requests. Please retry shortly.' }), {
+        status: 429,
+        headers: { ...headers, 'Content-Type': 'application/json', 'Retry-After': String(rl.retryAfterSeconds) },
+      });
+    }
+
+    let body: { orderId?: string };
+    try {
+      body = (await req.json()) as { orderId?: string };
+    } catch {
+      return new Response(JSON.stringify({ error: 'Invalid JSON request body' }), {
+        status: 400,
+        headers: { ...headers, 'Content-Type': 'application/json' },
+      });
+    }
+    if (!body?.orderId || typeof body.orderId !== 'string') {
       return new Response(JSON.stringify({ error: 'orderId is required' }), {
         status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...headers, 'Content-Type': 'application/json' },
       });
     }
 
@@ -57,7 +77,7 @@ Deno.serve(async (req) => {
     if (ordErr || !order) {
       return new Response(JSON.stringify({ error: 'Order not found' }), {
         status: 404,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...headers, 'Content-Type': 'application/json' },
       });
     }
 
@@ -66,7 +86,7 @@ Deno.serve(async (req) => {
     if (!owner || owner !== user.id) {
       return new Response(JSON.stringify({ error: 'Forbidden' }), {
         status: 403,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        headers: { ...headers, 'Content-Type': 'application/json' },
       });
     }
 
@@ -84,12 +104,12 @@ Deno.serve(async (req) => {
         orderStatus: order.status,
         payment: payment ?? null,
       }),
-      { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      { status: 200, headers: { ...headers, 'Content-Type': 'application/json' } },
     );
   } catch (err) {
     return new Response(JSON.stringify({ error: (err as Error).message }), {
       status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      headers: { ...headers, 'Content-Type': 'application/json' },
     });
   }
 });

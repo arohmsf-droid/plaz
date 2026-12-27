@@ -47,10 +47,16 @@ interface AlertCandidate {
   body: string;
 }
 
+const WORKER_CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-cron-secret',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
 function json(body: Record<string, unknown>, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...WORKER_CORS_HEADERS, 'Content-Type': 'application/json' },
   });
 }
 
@@ -58,7 +64,8 @@ export async function handleVerificationExpiryAlerts(
   req: Request,
   deps: VerificationExpiryDeps,
 ): Promise<Response> {
-  if (req.method !== 'POST') return new Response('Method Not Allowed', { status: 405 });
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: WORKER_CORS_HEADERS });
+  if (req.method !== 'POST') return json({ error: 'Method Not Allowed' }, 405);
 
   const auth = await deps.authorize(req);
   if (!auth.authorized) {

@@ -6,6 +6,7 @@
 // =============================================================================
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.50.0';
 import { createMalwareScanner, detectMagicMime } from '../_shared/malware-scanner.ts';
+import { persistMediaScanResult } from './persist.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -183,41 +184,64 @@ Deno.serve(async (req) => {
     const res = await scanner.scan(bytes, detectedMime);
     scanStatus = res.status;
     scanMeta = { engine: res.engine, signature: res.signature, error: res.error, latencyMs: res.latencyMs };
-  } else {
-    // Queue retry job when scanner comes online — remains quarantined (fail-closed!)
-    await adminClient.from('background_jobs').insert({
+  }
+
+  // Queue deduplicated retry job for ANY fail-closed scan_failed outcome (unconfigured or transient outage).
+  if (scanStatus === 'scan_failed') {
+    const { error: jobErr } = await adminClient.from('background_jobs').insert({
       job_type: 'media_rescan',
-      payload_json: { bucket, path, expectedMime: detectedMime },
+      dedup_key: `${bucket}:${path}:${checksum}`,
+      max_attempts: 5,
+      payload_json: { bucket, path, expectedMime: detectedMime, checksum },
     });
+    if (jobErr && jobErr.code !== '23505') {
+      scanMeta = { ...scanMeta, rescanQueueError: jobErr.message };
+    }
   }
 
-  // Persist scan status & checksum across matching metadata table
+  // Persist scan status & checksum across matching metadata table (never ignore DB errors!)
   const patch = { scan_status: scanStatus, sha256_checksum: checksum };
-  if (bucket === 'product-media-staging') {
-    await adminClient.from('product_images').update(patch).eq('staging_path', path);
-  } else if (bucket === 'seller-media') {
-    await adminClient.from('seller_media').update(patch).eq('storage_path', path);
-  } else if (bucket === 'verification-documents' && path.includes('/originals/partner_docs/')) {
-    await adminClient.from('partner_documents').update(patch).eq('storage_path', path);
-  } else if (bucket === 'identity-documents' || (bucket === 'verification-documents' && path.includes('/originals/seller_docs/'))) {
-    await adminClient.from('seller_documents').update(patch).eq('storage_path', path);
-    await adminClient.from('lab_reports').update(patch).eq('storage_path', path);
-  } else if (bucket === 'verification-documents' && path.includes('/disclosures/')) {
-    await adminClient.from('customer_disclosures').update(patch).eq('disclosure_path', path);
-  } else if (bucket === 'order-evidence') {
-    await adminClient.from('order_evidence').update(patch).eq('storage_path', path);
-  }
+  const persistRes = await persistMediaScanResult(adminClient, bucket, path, patch);
 
-  await adminClient.from('audit_logs').insert({
+  const { error: auditErr } = await adminClient.from('audit_logs').insert({
     actor_user_id: user.id,
-    action: 'MEDIA_SCAN_COMPLETED',
+    action: persistRes.ok ? 'MEDIA_SCAN_COMPLETED' : 'MEDIA_SCAN_PERSIST_FAILED',
     entity_table: 'storage.objects',
     entity_id: `${bucket}/${path}`,
-    after_state: { scanStatus, checksum, detectedMime, ...scanMeta },
+    after_state: {
+      scanStatus,
+      checksum,
+      detectedMime,
+      persisted: persistRes.ok,
+      failedTable: persistRes.failedTable,
+      persistErrorCode: persistRes.errorCode,
+      ...scanMeta,
+    },
   });
+  if (auditErr) {
+    console.error('media-validate-upload audit_logs insert failed', { code: auditErr.code });
+  }
+
+  if (!persistRes.ok) {
+    console.error('media-validate-upload metadata update failed', {
+      table: persistRes.failedTable,
+      code: persistRes.errorCode,
+    });
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        persisted: false,
+        scanStatus: 'scan_failed',
+        error: 'Failed to persist malware scan status.',
+        failedTable: persistRes.failedTable,
+        errorCode: persistRes.errorCode,
+      }),
+      { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+    );
+  }
 
   return new Response(
-    JSON.stringify({ scanStatus, checksum, detectedMime, ...scanMeta }),
+    JSON.stringify({ scanStatus, checksum, detectedMime, persisted: true, ...scanMeta }),
     { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
   );
 });

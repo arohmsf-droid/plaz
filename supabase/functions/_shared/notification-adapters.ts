@@ -164,6 +164,78 @@ class WebhookNotificationAdapter implements NotificationAdapter {
   }
 }
 
+class ResendEmailAdapter implements NotificationAdapter {
+  public readonly channel: NotificationChannel = 'email';
+  public readonly provider = 'resend';
+
+  constructor(
+    private readonly apiKey: string,
+    private readonly fromAddress: string,
+    private readonly fetchImpl: FetchLike,
+    private readonly endpointUrl = 'https://api.resend.com/emails',
+    private readonly timeoutMs = 10_000,
+  ) {}
+
+  async send(msg: NotificationMessage): Promise<DeliveryResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const res = await this.fetchImpl(this.endpointUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': msg.idempotencyKey,
+        },
+        body: JSON.stringify({
+          from: this.fromAddress,
+          to: [msg.to],
+          subject: msg.subject ?? 'PLAZ Notification',
+          text: msg.message,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        const retryable = res.status === 429 || res.status >= 500;
+        return {
+          ok: false,
+          status: 'failed',
+          provider: this.provider,
+          retryable,
+          error: `Resend HTTP ${res.status}`,
+        };
+      }
+
+      let externalId: string | undefined;
+      try {
+        const data = (await res.json()) as { id?: string };
+        externalId = data.id;
+      } catch {
+        // Provider may return an empty 2xx body
+      }
+
+      return {
+        ok: true,
+        status: 'sent',
+        provider: this.provider,
+        externalId,
+        retryable: false,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 'failed',
+        provider: this.provider,
+        retryable: true,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
 export function resolveNotificationAdapter(
   channel: NotificationChannel,
   getEnv: EnvReader,
@@ -189,6 +261,22 @@ export function resolveNotificationAdapter(
       channel,
       configuredProvider,
       'NOTIFICATIONS_LIVE_ENABLED is not true; live sending disabled',
+    );
+  }
+
+  if (channel === 'email' && configuredProvider === 'resend') {
+    if (!sender) {
+      return new DisabledAdapter(
+        channel,
+        configuredProvider,
+        `${cfg.senderKey} not configured for provider "resend"`,
+      );
+    }
+    return new ResendEmailAdapter(
+      apiKey,
+      sender,
+      fetchImpl,
+      webhookUrl || 'https://api.resend.com/emails',
     );
   }
 

@@ -173,4 +173,37 @@ describe('Batch F4 — payments-recovery-worker', () => {
       expect.objectContaining({ p_event_id: 'ev-fail-err', p_outcome: 'failed' }),
     );
   });
+
+  it('accepts Authorization: Bearer CRON_SECRET and rejects invalid Bearer secret (F13-P2-03)', async () => {
+    const rpc = vi.fn((fn: string) => {
+      if (fn === 'expire_stale_payment_attempts') return Promise.resolve({ data: { expired_count: 0 }, error: null });
+      if (fn === 'claim_retryable_webhook_events') return Promise.resolve({ data: [], error: null });
+      return Promise.resolve({ data: null, error: null });
+    });
+
+    const bad = await handlePaymentsRecoveryWorker(
+      new Request('https://example.test/worker', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer wrong-secret' },
+      }),
+      {
+        getEnv: (k) => (k === 'CRON_SECRET' ? 'super-cron' : undefined),
+        createAdminClient: () => ({ rpc } as never),
+      },
+    );
+    expect(bad.status).toBe(401);
+
+    const ok = await handlePaymentsRecoveryWorker(
+      new Request('https://example.test/worker', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer super-cron' },
+      }),
+      {
+        getEnv: (k) => (k === 'CRON_SECRET' ? 'super-cron' : undefined),
+        createAdminClient: () => ({ rpc } as never),
+      },
+    );
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ ok: true, expiredPayments: 0, claimedEvents: 0 });
+  });
 });
